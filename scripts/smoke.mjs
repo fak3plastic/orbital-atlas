@@ -1,0 +1,288 @@
+/**
+ * Headless smoke test: boots the app against the Vite dev server (which mounts the
+ * `/api/ephemeris` backend cache), drives it through `window.__atlas`, verifies the
+ * ephemeris pipeline, the scene, the scrubber, the layer toggles and the telemetry
+ * readouts, and captures screenshots.
+ *
+ *   node scripts/smoke.mjs
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
+import { createServer } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+
+const BROWSERS = [
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+];
+const executablePath = BROWSERS.find((p) => fs.existsSync(p));
+if (!executablePath) {
+  console.error('No Chromium-based browser found for the smoke test.');
+  process.exit(1);
+}
+
+const server = await createServer({
+  root,
+  logLevel: 'error',
+  server: { port: 5199, strictPort: false, host: '127.0.0.1' },
+});
+await server.listen();
+const url = server.resolvedUrls.local[0];
+
+const browser = await puppeteer.launch({
+  executablePath,
+  headless: true,
+  args: [
+    '--no-sandbox',
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--ignore-gpu-blocklist',
+    '--window-size=1440,900',
+  ],
+  defaultViewport: { width: 1440, height: 900 },
+});
+
+const page = await browser.newPage();
+const consoleErrors = [];
+page.on('console', (msg) => {
+  if (msg.type() === 'error') consoleErrors.push(msg.text());
+});
+page.on('pageerror', (err) => consoleErrors.push('PAGEERROR: ' + err.message));
+
+await page.goto(url, { waitUntil: 'load', timeout: 60000 });
+await page.waitForFunction('window.__atlas && window.__atlas.scene', { timeout: 60000 });
+await new Promise((r) => setTimeout(r, 1200)); // let frames render and the camera settle
+
+const report = await page.evaluate(async () => {
+  const atlas = window.__atlas;
+  const scene = atlas.scene;
+  const ephemeris = atlas.ephemeris;
+  const out = { steps: {}, info: {} };
+  const failed = [];
+  const check = (name, cond, extra = '') => {
+    out.steps[name] = cond ? 'ok' : `FAIL ${extra}`;
+    if (!cond) failed.push(name);
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const jdNow = atlas.clock.current.nowMs;
+
+  // ---------- data pipeline ----------
+  out.info.origin = atlas.origin;
+  out.info.bodies = ephemeris.meta.bodyCount;
+  out.info.samples = ephemeris.meta.sampleCount;
+  check('ephemeris served from backend cache', atlas.origin === 'backend-cache', `origin=${atlas.origin}`);
+  check(
+    'bundle covers 31 bodies with > 3000 state vectors',
+    ephemeris.meta.bodyCount === 31 && ephemeris.meta.sampleCount > 3000
+  );
+
+  const earthSunAu = ephemeris.distanceFromSunAu('earth', jdNow);
+  const moonEarthKm = ephemeris.distanceAu('moon', 'earth', jdNow) * 149597870.7;
+  out.info.earthSunAu = +earthSunAu.toFixed(5);
+  out.info.moonEarthKm = Math.round(moonEarthKm);
+  check('Earth is 0.98–1.02 AU from the Sun', earthSunAu > 0.98 && earthSunAu < 1.02, earthSunAu.toFixed(4));
+  check('Moon is 356,000–407,000 km from Earth', moonEarthKm > 356000 && moonEarthKm < 407000);
+
+  // ---------- scene ----------
+  const stats = scene.getStats();
+  out.info.stats = stats;
+  check('scene built all 31 bodies', stats.bodies === 31, `bodies=${stats.bodies}`);
+  check('renderer draws the scene', stats.drawCalls > 30, `calls=${stats.drawCalls}`);
+
+  // Sample the framebuffer right after a render to prove pixels are being shaded.
+  scene.renderer.render(scene.scene, scene.camera);
+  const gl = scene.renderer.getContext();
+  const w = gl.drawingBufferWidth;
+  const h = gl.drawingBufferHeight;
+  const px = new Uint8Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  let lit = 0;
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const v = px[i] + px[i + 1] + px[i + 2];
+    sum += v;
+    if (v > 45) lit++;
+  }
+  const litFraction = lit / (px.length / 4);
+  out.info.litFraction = +litFraction.toFixed(4);
+  out.info.meanBrightness = +(sum / (px.length / 4) / 3).toFixed(2);
+  check('framebuffer has lit pixels (shaders compiled & drawing)', litFraction > 0.005, `lit=${litFraction}`);
+
+  // Scene anchors must agree with the ephemeris: planets sit at their heliocentric
+  // positions, the Sun is pinned to the origin (its ~0.005 AU barycentric wobble is a
+  // frame offset, not an orbital motion).
+  const jd = (atlas.clock.current.nowMs + 69184) / 86400000 + 2440587.5;
+  let maxMismatch = 0;
+  let worstBody = '';
+  let sunAtOrigin = false;
+  scene.forEachBodyWorld((id, position) => {
+    const info = ephemeris.body(id);
+    if (!info || info.kind === 'moon') return;
+    if (info.kind === 'star') {
+      sunAtOrigin = position.length() < 1e-9;
+      return;
+    }
+    const expected = ephemeris.relativeState(id, jd).pos;
+    const mismatch = Math.hypot(position.x - expected[0], position.y - expected[1], position.z - expected[2]);
+    if (mismatch > maxMismatch) {
+      maxMismatch = mismatch;
+      worstBody = id;
+    }
+  });
+  out.info.maxPositionMismatchAu = maxMismatch;
+  out.info.worstBody = worstBody;
+  check('Sun is pinned to the heliocentric origin', sunAtOrigin);
+  check('scene anchors match the ephemeris', maxMismatch < 1e-6, `mismatch=${maxMismatch} (${worstBody})`);
+
+  return { steps: out.steps, info: out.info, failed };
+});
+
+const phase2 = await page.evaluate(async () => {
+  const atlas = window.__atlas;
+  const scene = atlas.scene;
+  const ephemeris = atlas.ephemeris;
+  const steps = {};
+  const info = {};
+  const failed = [];
+  const check = (name, cond, extra = '') => {
+    steps[name] = cond ? 'ok' : `FAIL ${extra}`;
+    if (!cond) failed.push(name);
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const msOfJd = (jd) => (jd - 2440587.5) * 86400000 - 69184;
+  const utcText = () => document.querySelector('[data-testid="utc-readout"]')?.textContent ?? '';
+  /** Poll until `predicate()` is true (software WebGL can render at ~1 fps). */
+  const waitFor = async (predicate, timeoutMs = 8000) => {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
+      if (await predicate()) return true;
+      await sleep(120);
+    }
+    return false;
+  };
+
+  // ---------- scrubber ----------
+  const readoutBefore = utcText();
+  atlas.setTime(atlas.clock.current.nowMs + 30 * 86400000);
+  const movedOk = await waitFor(() => utcText() !== readoutBefore);
+  const readoutAfter = utcText();
+  info.readout = [readoutBefore, readoutAfter];
+  check('scrubber moves the simulation clock', movedOk && /UTC$/.test(readoutAfter), readoutAfter);
+
+  const inside = ephemeris.coverageSummary(ephemeris.meta.generatedAtJd);
+  const outside = ephemeris.coverageSummary(ephemeris.meta.windowEndJd + 60);
+  info.coverage = { inside, outside };
+  check('all bodies use Horizons inside the window', inside.covered === 31 && inside.kepler === 0);
+  check('Keplerian fallback engages beyond the window', outside.kepler === 31, `kepler=${outside.kepler}`);
+
+  // The range input drives the clock too (native setter so React's value tracker sees it)
+  const slider = document.querySelector('[data-testid="time-slider"]');
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  nativeSetter.call(slider, String(Math.round(Number(slider.max) * 0.25)));
+  slider.dispatchEvent(new Event('input', { bubbles: true }));
+  const sliderOk = await waitFor(() => utcText() !== readoutAfter);
+  info.sliderReadout = utcText();
+  check('range slider scrubs the clock', sliderOk, info.sliderReadout);
+
+  // ---------- toggles ----------
+  document.querySelector('[data-testid="toggle-grid"]').click();
+  await sleep(140);
+  check('ecliptic grid toggles off', atlas.getToggles().grid === false && scene.getToggles().grid === false);
+  document.querySelector('[data-testid="toggle-trails"]').click();
+  await sleep(140);
+  check('motion trails toggle off', scene.getToggles().trails === false);
+  document.querySelector('[data-testid="toggle-grid"]').click();
+  document.querySelector('[data-testid="toggle-trails"]').click();
+  await sleep(140);
+  check('layer toggles restore', scene.getToggles().grid === true && scene.getToggles().trails === true);
+
+  // ---------- selection, focus, provenance ----------
+  atlas.setTime(Date.parse(ephemeris.meta.generatedAt));
+  atlas.overview();
+  await sleep(300);
+  atlas.select('saturn');
+  const focused = await waitFor(() => scene.camera.position.distanceTo(scene.controls.target) < 0.9, 12000);
+  const camDist = scene.camera.position.distanceTo(scene.controls.target);
+  const saturnScreen = scene.screenPositionOf('saturn');
+  info.saturnCamDistanceAu = +camDist.toFixed(4);
+  info.saturnOnScreen = saturnScreen;
+  check('selecting Saturn glides the camera onto it', focused, `distance=${camDist.toFixed(4)} AU`);
+  check('Saturn is on screen after focusing', !!saturnScreen && saturnScreen.visible);
+  await waitFor(() => /Saturn/.test(document.querySelector('.info-card')?.textContent ?? ''), 4000);
+  check('telemetry card shows Saturn', /Saturn/.test(document.querySelector('.info-card')?.textContent ?? ''));
+  const badgeText = () => document.querySelector('[data-testid="source-badge"]')?.textContent ?? '';
+  info.sourceInside = badgeText();
+  check('telemetry badge reports Horizons provenance', /Horizons VECTORS/.test(info.sourceInside));
+
+  atlas.setTime(msOfJd(ephemeris.meta.windowEndJd + 20));
+  const flipped = await waitFor(() => /Keplerian fallback/.test(badgeText()), 8000);
+  info.sourceOutside = badgeText();
+  check('telemetry badge flips to Keplerian fallback outside the window', flipped, info.sourceOutside);
+
+  // ---------- play / pause ----------
+  atlas.setTime(Date.parse(ephemeris.meta.generatedAt));
+  const t0 = atlas.clock.current.nowMs;
+  const advanced = await waitFor(() => atlas.clock.current.nowMs > t0 + 50, 6000);
+  check('clock advances while playing', advanced, `${t0} → ${atlas.clock.current.nowMs}`);
+  document.querySelector('.icon-button').click();
+  await sleep(700); // allow an in-flight frame to finish
+  const t2 = atlas.clock.current.nowMs;
+  await sleep(700);
+  const t3 = atlas.clock.current.nowMs;
+  check('clock pauses with the play button', Math.abs(t3 - t2) < 5, `${t2} → ${t3}`);
+  document.querySelector('.icon-button').click();
+
+  return { steps, info, failed };
+});
+
+// ---------- screenshots ----------
+const shots = [];
+const shoot = async (name, setup, settleMs = 2200) => {
+  await page.evaluate(setup);
+  await new Promise((r) => setTimeout(r, settleMs));
+  const file = path.join(__dirname, `smoke-${name}.png`);
+  await page.screenshot({ path: file });
+  shots.push(file);
+};
+
+await shoot(
+  'overview',
+  () => {
+    const atlas = window.__atlas;
+    atlas.overview();
+    atlas.setTime(Date.parse(atlas.bundle.meta.generatedAt));
+  },
+  1800
+);
+await shoot('saturn', () => window.__atlas.select('saturn'));
+await shoot('earth', () => window.__atlas.select('earth'));
+await shoot('jupiter', () => window.__atlas.select('jupiter'));
+
+await browser.close();
+await server.close();
+
+const steps = { ...phase2.steps, ...report.steps };
+const failed = [...report.failed, ...phase2.failed];
+const info = { ...report.info, ...phase2.info };
+
+console.log('\n=== Orbital Atlas smoke test ===');
+for (const [name, res] of Object.entries(steps)) {
+  console.log(`  ${res === 'ok' ? 'PASS' : 'FAIL'}  ${name}${res === 'ok' ? '' : ' — ' + res}`);
+}
+console.log('\ninfo:', JSON.stringify(info, null, 2));
+if (consoleErrors.length) {
+  console.log(`\nConsole errors (${consoleErrors.length}):`);
+  for (const e of consoleErrors.slice(0, 12)) console.log('  ! ' + e);
+}
+console.log('\nscreenshots:');
+for (const s of shots) console.log('  ' + s);
+console.log(failed.length ? `\nFAILED (${failed.length}): ${failed.join(', ')}` : '\nALL CHECKS PASSED');
+process.exit(failed.length || consoleErrors.length ? 1 : 0);

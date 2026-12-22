@@ -1,0 +1,39 @@
+{
+  "name": "orbital-atlas",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbital Atlas — a real-time 3D solar system with NASA JPL Horizons ephemerides, PBR planetary shaders, Saturn ring transparency, ecliptic grid, orbit trails and a date/time scrubber.",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "vite --open",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --open",
+    "serve": "node server/api.mjs",
+    "sync:horizons": "node scripts/sync-horizons.mjs",
+    "validate:ephemeris": "node scripts/validate-ephemeris.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b",
+    "smoke": "node scripts/smoke.mjs",
+    "check:fallbacks": "node scripts/check-fallbacks.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.188.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "puppeteer-core": "^26.3.0",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}

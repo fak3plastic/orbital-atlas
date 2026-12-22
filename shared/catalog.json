@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "frame": "Ecliptic of J2000.0 (ICRF axes), Solar System Barycenter",
+  "units": { "distance": "AU", "time": "day (TDB)" },
+  "bodies": [
+    {
+      "id": "sun", "name": "Sun", "horizonsId": "10", "kind": "star", "parent": null, "center": "ssb",
+      "radiusKm": 696340, "rotationHours": 609.12, "axialTiltDeg": 7.25, "color": "#ffcf6b",
+      "description": "G2V main-sequence star holding 99.86% of the system's mass. Reference light source for the scene."
+    },
+    {
+      "id": "mercury", "name": "Mercury", "horizonsId": "199", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 2439.7, "rotationHours": 1407.6, "axialTiltDeg": 0.03, "color": "#a8a29e",
+      "description": "Smallest planet and closest to the Sun; a cratered, airless world in a 3:2 spin–orbit resonance."
+    },
+    {
+      "id": "venus", "name": "Venus", "horizonsId": "299", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 6051.8, "rotationHours": -5832.5, "axialTiltDeg": 177.4, "color": "#e8c07a",
+      "description": "Runaway-greenhouse world wrapped in sulphuric-acid clouds, rotating retrograde every 243 days."
+    },
+    {
+      "id": "earth", "name": "Earth", "horizonsId": "399", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 6371.0, "rotationHours": 23.9345, "axialTiltDeg": 23.44, "color": "#4f8fd6",
+      "description": "The only known ocean world with life. Its 23.44° obliquity drives the seasons."
+    },
+    {
+      "id": "moon", "name": "Moon", "horizonsId": "301", "kind": "moon", "parent": "earth", "center": "399",
+      "radiusKm": 1737.4, "rotationHours": 655.72, "axialTiltDeg": 6.68, "color": "#c8c8c8",
+      "description": "Earth's tidally locked satellite, receding at 3.8 cm per year."
+    },
+    {
+      "id": "mars", "name": "Mars", "horizonsId": "499", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 3389.5, "rotationHours": 24.6229, "axialTiltDeg": 25.19, "color": "#c1440e",
+      "description": "Cold desert planet with polar CO₂ caps, iron-oxide dust and the 22 km-high Olympus Mons."
+    },
+    {
+      "id": "phobos", "name": "Phobos", "horizonsId": "401", "kind": "moon", "parent": "mars", "center": "499",
+      "radiusKm": 11.27, "rotationHours": 7.65, "axialTiltDeg": 1.1, "color": "#9c8b7a",
+      "description": "Inner Martian moon on a fast decaying orbit — it will break up in ~50 Myr."
+    },
+    {
+      "id": "deimos", "name": "Deimos", "horizonsId": "402", "kind": "moon", "parent": "mars", "center": "499",
+      "radiusKm": 6.2, "rotationHours": 30.31, "axialTiltDeg": 0.9, "color": "#a89583",
+      "description": "Outer Martian moon, a smooth, regolith-blanketed body only 12 km across."
+    },
+    {
+      "id": "jupiter", "name": "Jupiter", "horizonsId": "599", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 69911, "rotationHours": 9.925, "axialTiltDeg": 3.13, "color": "#d9a066",
+      "description": "Gas giant with 2.5× the mass of every other planet combined and the migrating Great Red Spot."
+    },
+    {
+      "id": "io", "name": "Io", "horizonsId": "501", "kind": "moon", "parent": "jupiter", "center": "599",
+      "radiusKm": 1821.6, "rotationHours": 42.46, "axialTiltDeg": 0.05, "color": "#e2c044",
+      "description": "The most volcanically active body in the Solar System, squeezed by Jupiter's tides."
+    },
+    {
+      "id": "europa", "name": "Europa", "horizonsId": "502", "kind": "moon", "parent": "jupiter", "center": "599",
+      "radiusKm": 1560.8, "rotationHours": 85.23, "axialTiltDeg": 0.47, "color": "#cfd8dc",
+      "description": "Ice-crusted moon with a global salt-water ocean beneath a fractured shell."
+    },
+    {
+      "id": "ganymede", "name": "Ganymede", "horizonsId": "503", "kind": "moon", "parent": "jupiter", "center": "599",
+      "radiusKm": 2634.1, "rotationHours": 171.71, "axialTiltDeg": 0.33, "color": "#a79582",
+      "description": "Largest moon in the Solar System — bigger than Mercury and the only moon with a magnetosphere."
+    },
+    {
+      "id": "callisto", "name": "Callisto", "horizonsId": "504", "kind": "moon", "parent": "jupiter", "center": "599",
+      "radiusKm": 2410.3, "rotationHours": 400.54, "axialTiltDeg": 0.19, "color": "#6f6258",
+      "description": "The most heavily cratered object known; a geologically dead ice–rock world."
+    },
+    {
+      "id": "saturn", "name": "Saturn", "horizonsId": "699", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 58232, "rotationHours": 10.656, "axialTiltDeg": 26.73, "color": "#e3c48a",
+      "description": "Ringed gas giant; its rings span 280,000 km yet are often only ~10 m thick."
+    },
+    {
+      "id": "mimas", "name": "Mimas", "horizonsId": "601", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 198.2, "rotationHours": 22.62, "axialTiltDeg": 0.0, "color": "#b8b8b8",
+      "description": "Icy moon dominated by the 130 km Herschel impact crater."
+    },
+    {
+      "id": "enceladus", "name": "Enceladus", "horizonsId": "602", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 252.1, "rotationHours": 32.89, "axialTiltDeg": 0.0, "color": "#e8f4f8",
+      "description": "Bright ice moon venting water-vapour plumes from a subsurface ocean at its south pole."
+    },
+    {
+      "id": "tethys", "name": "Tethys", "horizonsId": "603", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 531.1, "rotationHours": 45.31, "axialTiltDeg": 0.0, "color": "#cfd4d8",
+      "description": "Dense, almost pure water-ice moon split by the 2,000 km Ithaca Chasma canyon."
+    },
+    {
+      "id": "dione", "name": "Dione", "horizonsId": "604", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 561.4, "rotationHours": 65.69, "axialTiltDeg": 0.0, "color": "#c9c6c1",
+      "description": "Wispy bright ice cliffs cross its trailing hemisphere above a possible internal ocean."
+    },
+    {
+      "id": "rhea", "name": "Rhea", "horizonsId": "605", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 763.8, "rotationHours": 108.43, "axialTiltDeg": 0.0, "color": "#bfbcb6",
+      "description": "Saturn's second-largest moon, a dirty snowball of water ice and rock."
+    },
+    {
+      "id": "titan", "name": "Titan", "horizonsId": "606", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 2574.7, "rotationHours": 382.68, "axialTiltDeg": 0.3, "color": "#e0a04c",
+      "description": "The only moon with a thick atmosphere — and lakes of liquid methane and ethane."
+    },
+    {
+      "id": "iapetus", "name": "Iapetus", "horizonsId": "608", "kind": "moon", "parent": "saturn", "center": "699",
+      "radiusKm": 734.5, "rotationHours": 1903.7, "axialTiltDeg": 15.47, "color": "#7a6a5c",
+      "description": "Two-toned moon: one hemisphere is as bright as snow, the other as dark as coal."
+    },
+    {
+      "id": "uranus", "name": "Uranus", "horizonsId": "799", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 25362, "rotationHours": -17.24, "axialTiltDeg": 97.77, "color": "#8fd8e0",
+      "description": "Ice giant tipped on its side, orbiting the Sun every 84 years with 42-year-long seasons."
+    },
+    {
+      "id": "miranda", "name": "Miranda", "horizonsId": "705", "kind": "moon", "parent": "uranus", "center": "799",
+      "radiusKm": 235.8, "rotationHours": 33.92, "axialTiltDeg": 4.3, "color": "#c0c4c8",
+      "description": "Frankenstein moon of Uranian ice, scarred by Verona Rupes — a 20 km cliff."
+    },
+    {
+      "id": "ariel", "name": "Ariel", "horizonsId": "701", "kind": "moon", "parent": "uranus", "center": "799",
+      "radiusKm": 578.9, "rotationHours": 60.48, "axialTiltDeg": 0.0, "color": "#c8c8c8",
+      "description": "Brightest Uranian moon, resurfaced by cryo-volcanic flows."
+    },
+    {
+      "id": "umbriel", "name": "Umbriel", "horizonsId": "702", "kind": "moon", "parent": "uranus", "center": "799",
+      "radiusKm": 584.7, "rotationHours": 99.26, "axialTiltDeg": 0.0, "color": "#9a9a9a",
+      "description": "The darkest Uranian moon, with the mysterious bright ring 'Wunda'."
+    },
+    {
+      "id": "titania", "name": "Titania", "horizonsId": "703", "kind": "moon", "parent": "uranus", "center": "799",
+      "radiusKm": 788.4, "rotationHours": 208.95, "axialTiltDeg": 0.0, "color": "#c4beb6",
+      "description": "Largest Uranian moon, cut by 1,500 km rift valleys."
+    },
+    {
+      "id": "oberon", "name": "Oberon", "horizonsId": "704", "kind": "moon", "parent": "uranus", "center": "799",
+      "radiusKm": 761.4, "rotationHours": 323.12, "axialTiltDeg": 0.0, "color": "#a89f96",
+      "description": "Outermost major Uranian moon, ancient and crater-saturated."
+    },
+    {
+      "id": "neptune", "name": "Neptune", "horizonsId": "899", "kind": "planet", "parent": "sun", "center": "10",
+      "radiusKm": 24622, "rotationHours": 16.11, "axialTiltDeg": 28.32, "color": "#4f6fe0",
+      "description": "Windiest world known: supersonic storms tear through its methane-blue atmosphere."
+    },
+    {
+      "id": "triton", "name": "Triton", "horizonsId": "801", "kind": "moon", "parent": "neptune", "center": "899",
+      "radiusKm": 1353.4, "rotationHours": -141.05, "axialTiltDeg": 156.9, "color": "#d8c8c0",
+      "description": "A captured Kuiper Belt object orbiting Neptune retrograde, with nitrogen geysers."
+    },
+    {
+      "id": "pluto", "name": "Pluto", "horizonsId": "999", "kind": "dwarf", "parent": "sun", "center": "10",
+      "radiusKm": 1188.3, "rotationHours": -153.29, "axialTiltDeg": 122.53, "color": "#d8c0a8",
+      "description": "Kuiper Belt dwarf planet in a 3:2 resonance with Neptune, wrapped in nitrogen ice."
+    },
+    {
+      "id": "charon", "name": "Charon", "horizonsId": "901", "kind": "moon", "parent": "pluto", "center": "999",
+      "radiusKm": 606.0, "rotationHours": 153.29, "axialTiltDeg": 0.0, "color": "#b0a8a0",
+      "description": "Half the diameter of Pluto — the pair form a true double system around a common barycentre."
+    }
+  ]
+}
+

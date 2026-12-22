@@ -1,0 +1,643 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { BODIES, BODY_LIST, type BodyInfo } from '../astro/catalog';
+import type { Ephemeris } from '../astro/ephemeris';
+import { julianDateTdb } from '../astro/time';
+import {
+  createGridMaterial,
+  createOrbitMaterial,
+  createStarfield,
+  createSunGlow,
+  createTrailMaterial,
+} from './materials/helpers';
+import { createPlanetMaterial, type PlanetLook } from './materials/planetMaterial';
+import { createRingGeometry, createRingMaterial } from './materials/ringMaterial';
+import { createSunMaterial } from './materials/sunMaterial';
+import { lookFor } from './planetLooks';
+import { computeSceneScales, type SceneScales } from './scale';
+
+export interface SceneToggles {
+  grid: boolean;
+  orbitPaths: boolean;
+  trails: boolean;
+  labels: boolean;
+  moons: boolean;
+}
+
+export interface SolarSystemSceneOptions {
+  container: HTMLElement;
+  ephemeris: Ephemeris;
+  /** Mutable clock read every frame (`{ nowMs }` is updated by the React loop). */
+  clock: { nowMs: number };
+  onSelect?: (id: string | null) => void;
+  toggles?: Partial<SceneToggles>;
+}
+
+interface Trail {
+  line: THREE.Line;
+  geometry: THREE.BufferGeometry;
+  positions: Float32Array;
+  fades: Float32Array;
+}
+
+interface BodyNode {
+  info: BodyInfo;
+  anchor: THREE.Group;
+  tilt: THREE.Group;
+  mesh: THREE.Mesh;
+  material?: THREE.ShaderMaterial;
+  ring?: THREE.Mesh;
+  ringMaterial?: THREE.ShaderMaterial;
+  orbitLine?: THREE.Line;
+  trail?: Trail;
+  label: HTMLDivElement;
+  pick: THREE.Mesh;
+  visualRadius: number;
+  orbitScale: number;
+  trailSpanDays: number;
+  trailSamples: number;
+}
+
+const GRID_RADII = [1, 2, 5, 10, 20, 30, 40, 50];
+/** Default overview vantage point (AU): close enough to read the inner planets. */
+const INITIAL_CAMERA_POSITION = new THREE.Vector3(0, 5.5, 9.5);
+const PICK_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+const FALLBACK_LOOK: PlanetLook = { surface: 'rocky', albedoA: '#8a8580', albedoB: '#b5b0aa', roughness: 0.9 };
+
+/**
+ * Imperative Three.js scene. Every body owns an `anchor` group placed in true heliocentric
+ * (planets) or parent-relative (moons) coordinates; a visual `tilt` group holds the axial
+ * tilt, the spinning surface mesh and — for Saturn — the ring disc. Moon anchors are
+ * children of their planet's anchor, so one position update carries the whole system.
+ */
+export class SolarSystemScene {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.PerspectiveCamera;
+  readonly controls: OrbitControls;
+  readonly ephemeris: Ephemeris;
+
+  private readonly container: HTMLElement;
+  private readonly clock: { nowMs: number };
+  private readonly onSelect?: (id: string | null) => void;
+  private readonly scales: SceneScales;
+  private readonly nodes = new Map<string, BodyNode>();
+  private readonly pickables: THREE.Object3D[] = [];
+  private readonly labelLayer: HTMLDivElement;
+  private readonly grid: THREE.Group;
+  private readonly orbitRoot: THREE.Group;
+  private readonly trailRoot: THREE.Group;
+  private readonly sunMaterial: THREE.ShaderMaterial;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointer = new THREE.Vector2();
+  private readonly resizeObserver: ResizeObserver;
+  private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
+  private readonly tmpC = new THREE.Vector3();
+
+  private toggles: SceneToggles = { grid: true, orbitPaths: true, trails: true, labels: true, moons: true };
+  private focus: { id: string; until: number; desiredDistance: number; desiredDirection: THREE.Vector3 } | null = null;
+  private elapsed = 0;
+  private lastFrame = performance.now();
+  private raf = 0;
+  private frameCount = 0;
+  private fps = 0;
+  private fpsClock = performance.now();
+  private disposed = false;
+  private pointerDown = { x: 0, y: 0 };
+
+  constructor(options: SolarSystemSceneOptions) {
+    this.container = options.container;
+    this.ephemeris = options.ephemeris;
+    this.clock = options.clock;
+    this.onSelect = options.onSelect;
+    this.toggles = { ...this.toggles, ...(options.toggles ?? {}) };
+    this.scales = computeSceneScales(options.ephemeris);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.setClearColor(0x03050c, 1);
+    this.renderer.domElement.className = 'atlas-canvas';
+    this.container.appendChild(this.renderer.domElement);
+
+    this.labelLayer = document.createElement('div');
+    this.labelLayer.className = 'atlas-labels';
+    this.container.appendChild(this.labelLayer);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(50, 1, 0.002, 400);
+    this.camera.position.copy(INITIAL_CAMERA_POSITION);
+    this.scene.add(this.camera);
+    this.camera.add(createStarfield());
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.07;
+    this.controls.rotateSpeed = 0.55;
+    this.controls.zoomSpeed = 0.9;
+    this.controls.panSpeed = 0.6;
+    this.controls.minDistance = 0.0004;
+    this.controls.maxDistance = 150;
+    this.controls.screenSpacePanning = true;
+
+    this.orbitRoot = new THREE.Group();
+    this.trailRoot = new THREE.Group();
+    this.scene.add(this.orbitRoot, this.trailRoot);
+
+    this.grid = this.createGrid();
+    this.scene.add(this.grid);
+
+    this.sunMaterial = createSunMaterial();
+    this.buildBodies();
+    this.setToggles(this.toggles);
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.container);
+    this.resize();
+
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  /** Ecliptic reference grid: AU rings plus longitude spokes every 30°. */
+  private createGrid(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = 'ecliptic-grid';
+    const segmentCount = 256;
+    for (const radius of GRID_RADII) {
+      const points: number[] = [];
+      for (let i = 0; i <= segmentCount; i++) {
+        const angle = (i / segmentCount) * Math.PI * 2;
+        points.push(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+      const material = radius === 1 ? createGridMaterial(0.34) : createGridMaterial(0.16);
+      const ring = new THREE.Line(geometry, material);
+      ring.frustumCulled = false;
+      group.add(ring);
+    }
+
+    const spokePoints: number[] = [];
+    const outer = GRID_RADII[GRID_RADII.length - 1];
+    for (let k = 0; k < 12; k++) {
+      const angle = (k / 12) * Math.PI * 2;
+      const cx = Math.cos(angle);
+      const sz = Math.sin(angle);
+      spokePoints.push(cx * 0.35, 0, sz * 0.35, cx * outer, 0, sz * outer);
+      // tick marks at 1 AU intervals along each spoke
+      for (let r = 1; r <= 5; r++) {
+        const tangential = 0.06 * (r === 1 ? 1.6 : 1);
+        spokePoints.push(cx * r - sz * tangential, 0, sz * r + cx * tangential);
+        spokePoints.push(cx * r + sz * tangential, 0, sz * r - cx * tangential);
+      }
+    }
+    const spokeGeometry = new THREE.BufferGeometry();
+    spokeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(spokePoints, 3));
+    const spokes = new THREE.LineSegments(spokeGeometry, createGridMaterial(0.14));
+    spokes.frustumCulled = false;
+    group.add(spokes);
+    return group;
+  }
+
+  private buildBodies(): void {
+    const sphere = new THREE.SphereGeometry(1, 64, 44);
+
+    for (const info of BODY_LIST) {
+      const isMoon = info.kind === 'moon';
+      const anchor = new THREE.Group();
+      anchor.name = `anchor:${info.id}`;
+      const parentNode = isMoon && info.parent ? this.nodes.get(info.parent) : undefined;
+      (parentNode ? parentNode.anchor : this.scene).add(anchor);
+
+      const tilt = new THREE.Group();
+      tilt.rotation.z = THREE.MathUtils.degToRad(info.axialTiltDeg);
+      anchor.add(tilt);
+
+      const visualRadius = this.scales.visualRadius[info.id] ?? 0.001;
+      let material: THREE.ShaderMaterial;
+      if (info.kind === 'star') {
+        material = this.sunMaterial;
+      } else {
+        material = createPlanetMaterial(lookFor(info.id) ?? FALLBACK_LOOK);
+      }
+
+      const mesh = new THREE.Mesh(sphere, material);
+      mesh.name = info.id;
+      mesh.scale.setScalar(visualRadius);
+      tilt.add(mesh);
+
+      let ring: THREE.Mesh | undefined;
+      let ringMaterial: THREE.ShaderMaterial | undefined;
+      const look = lookFor(info.id);
+      if (look?.ring) {
+        ringMaterial = createRingMaterial({
+          inner: look.ring.inner,
+          outer: look.ring.outer,
+          opacity: look.ring.opacity,
+          tintA: '#6d5c48',
+          tintB: '#e8d5aa',
+        });
+        ring = new THREE.Mesh(createRingGeometry(look.ring.inner, look.ring.outer), ringMaterial);
+        ring.scale.setScalar(visualRadius);
+        ring.renderOrder = 2;
+        tilt.add(ring);
+      }
+
+      if (info.kind === 'star') {
+        anchor.add(createSunGlow(visualRadius * 4.2));
+        anchor.add(createSunGlow(visualRadius * 1.6));
+      }
+
+      // Invisible pick sphere so small bodies stay clickable
+      const pick = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), PICK_MATERIAL);
+      pick.scale.setScalar(Math.max(visualRadius * 1.8, isMoon ? 0.0011 : 0.006));
+      pick.userData.bodyId = info.id;
+      anchor.add(pick);
+      this.pickables.push(pick);
+
+      const label = document.createElement('div');
+      label.className = 'atlas-label';
+      label.textContent = info.name;
+      label.style.setProperty('--label-accent', info.color);
+      this.labelLayer.appendChild(label);
+
+      const periodDays = info.kind === 'star' ? 0 : Math.max(0.05, this.ephemeris.elements(info.id).periodDays);
+      const trailSamples = isMoon ? 36 : 56;
+      const trailSpanDays = isMoon ? periodDays * 0.5 : Math.min(periodDays * 0.3, 150);
+
+      const node: BodyNode = {
+        info,
+        anchor,
+        tilt,
+        mesh,
+        material: info.kind === 'star' ? undefined : material,
+        ring,
+        ringMaterial,
+        label,
+        pick,
+        visualRadius,
+        orbitScale: this.scales.moonOrbitScale[info.id] ?? 1,
+        trailSpanDays,
+        trailSamples,
+      };
+      this.nodes.set(info.id, node);
+    }
+
+    this.buildOrbitLines();
+    this.buildTrails();
+  }
+
+  /** Keplerian orbit ellipses from the Horizons elements (true shape, time-independent). */
+  private buildOrbitLines(): void {
+    for (const info of BODY_LIST) {
+      if (info.kind === 'star') continue;
+      const node = this.nodes.get(info.id)!;
+      const isMoon = info.kind === 'moon';
+      const ellipse = this.ephemeris.orbitEllipse(info.id, isMoon ? 128 : 320);
+      const scale = isMoon ? node.orbitScale : 1;
+      const positions = new Float32Array(ellipse.length * 3);
+      ellipse.forEach((p, i) => {
+        positions[i * 3] = p[0] * scale;
+        positions[i * 3 + 1] = p[1] * scale;
+        positions[i * 3 + 2] = p[2] * scale;
+      });
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const line = new THREE.Line(geometry, createOrbitMaterial(info.color, isMoon ? 0.4 : 0.28));
+      line.frustumCulled = false;
+      if (isMoon && info.parent) this.nodes.get(info.parent)!.anchor.add(line);
+      else this.orbitRoot.add(line);
+      node.orbitLine = line;
+    }
+  }
+
+  /** Fading motion trails: recent true positions sampled from the ephemeris. */
+  private buildTrails(): void {
+    for (const info of BODY_LIST) {
+      if (info.kind === 'star') continue;
+      const node = this.nodes.get(info.id)!;
+      const samples = node.trailSamples;
+      const positions = new Float32Array(samples * 3);
+      const fades = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) fades[i] = i / (samples - 1);
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('aFade', new THREE.BufferAttribute(fades, 1));
+      const line = new THREE.Line(geometry, createTrailMaterial(info.color, info.kind === 'moon' ? 0.75 : 0.9));
+      line.frustumCulled = false;
+      line.renderOrder = 3;
+      this.trailRoot.add(line);
+      node.trail = { line, geometry, positions, fades };
+    }
+  }
+
+  /** World position of a body at an arbitrary epoch (used for motion trails). */
+  private worldPositionAt(id: string, jd: number, target: THREE.Vector3): THREE.Vector3 {
+    const info = BODIES[id];
+    if (!info || info.kind === 'star') return target.set(0, 0, 0);
+    const state = this.ephemeris.relativeState(id, jd);
+    if (info.kind === 'moon' && info.parent) {
+      this.worldPositionAt(info.parent, jd, target);
+      const scale = this.scales.moonOrbitScale[id] ?? 1;
+      return target.addScaledVector(this.tmpC.set(state.pos[0], state.pos[1], state.pos[2]), scale);
+    }
+    return target.set(state.pos[0], state.pos[1], state.pos[2]);
+  }
+
+  private loop = (): void => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.loop);
+
+    const now = performance.now();
+    const dtReal = Math.min(0.1, (now - this.lastFrame) / 1000);
+    this.lastFrame = now;
+    this.elapsed += dtReal;
+
+    const jd = julianDateTdb(this.clock.nowMs);
+    this.updateBodies(jd);
+    this.updateTrails(jd);
+    this.updateFocus(dtReal);
+    this.controls.update();
+    this.updateCameraClipping();
+    this.updateUniforms(jd);
+    this.renderer.render(this.scene, this.camera);
+    this.updateLabels();
+
+    this.frameCount++;
+    if (now - this.fpsClock > 500) {
+      this.fps = (this.frameCount * 1000) / (now - this.fpsClock);
+      this.frameCount = 0;
+      this.fpsClock = now;
+    }
+  };
+
+  /** Place every body at its ephemeris position and advance its spin. */
+  private updateBodies(jd: number): void {
+    for (const info of BODY_LIST) {
+      const node = this.nodes.get(info.id)!;
+      if (info.kind === 'star') {
+        node.anchor.position.set(0, 0, 0);
+      } else if (info.kind === 'moon' && info.parent) {
+        const parent = this.nodes.get(info.parent)!;
+        const state = this.ephemeris.relativeState(info.id, jd);
+        node.anchor.position
+          .copy(parent.anchor.position)
+          .addScaledVector(this.tmpA.set(state.pos[0], state.pos[1], state.pos[2]), node.orbitScale);
+      } else {
+        const state = this.ephemeris.relativeState(info.id, jd);
+        node.anchor.position.set(state.pos[0], state.pos[1], state.pos[2]);
+      }
+
+      const rotationDays = info.rotationHours / 24;
+      const turns = jd / rotationDays;
+      node.mesh.rotation.y = (turns - Math.floor(turns)) * Math.PI * 2;
+    }
+  }
+
+  /** Re-sample each body's trailing path from the ephemeris. */
+  private updateTrails(jd: number): void {
+    for (const node of this.nodes.values()) {
+      const trail = node.trail;
+      if (!trail) continue;
+      if (!this.toggles.trails) continue;
+      const samples = node.trailSamples;
+      const step = node.trailSpanDays / (samples - 1);
+      for (let i = 0; i < samples; i++) {
+        const t = jd - (samples - 1 - i) * step;
+        this.worldPositionAt(node.info.id, t, this.tmpB);
+        trail.positions[i * 3] = this.tmpB.x;
+        trail.positions[i * 3 + 1] = this.tmpB.y;
+        trail.positions[i * 3 + 2] = this.tmpB.z;
+      }
+      (trail.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  /**
+   * Smoothly follow the focused body and glide the camera to a close vantage point.
+   * Easing is exponential in elapsed wall-clock time so the glide feels identical at
+   * 30 fps, 120 fps or software-rendered 2 fps.
+   */
+  private updateFocus(dtReal: number): void {
+    if (!this.focus) return;
+    const node = this.nodes.get(this.focus.id);
+    if (!node) return;
+    const target = node.anchor.position;
+    const followAlpha = 1 - Math.exp(-dtReal * 9);
+    this.controls.target.lerp(target, followAlpha);
+    this.controls.minDistance = Math.max(node.visualRadius * 1.25, 0.00018);
+
+    if (this.elapsed < this.focus.until) {
+      const desired = this.tmpB.copy(target).addScaledVector(this.focus.desiredDirection, this.focus.desiredDistance);
+      this.camera.position.lerp(desired, 1 - Math.exp(-dtReal * 4.2));
+    }
+  }
+
+  /** Keep the near/far planes proportionate to the viewing distance. */
+  private updateCameraClipping(): void {
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    const near = THREE.MathUtils.clamp(distance * 0.004, 1e-5, 0.5);
+    const far = Math.max(60, distance * 45);
+    const nearChanged = Math.abs(this.camera.near - near) / near > 0.05;
+    if (nearChanged || this.camera.far !== far) {
+      this.camera.near = near;
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /** Push sun/camera positions (mesh-local) and time into every shader. */
+  private updateUniforms(jd: number): void {
+    this.scene.updateMatrixWorld(true);
+    const sunWorld = this.tmpA.set(0, 0, 0);
+    const simDays = jd - this.ephemeris.meta.generatedAtJd;
+
+    for (const node of this.nodes.values()) {
+      if (!node.material) continue;
+      const uniforms = node.material.uniforms;
+      if (node.info.kind === 'star') {
+        uniforms.uTime.value = this.elapsed;
+        continue;
+      }
+      node.mesh.worldToLocal(this.tmpB.copy(sunWorld));
+      (uniforms.uSunPosLocal.value as THREE.Vector3).copy(this.tmpB);
+      node.mesh.worldToLocal(this.tmpB.copy(this.camera.position));
+      (uniforms.uCamPosLocal.value as THREE.Vector3).copy(this.tmpB);
+      uniforms.uTime.value = simDays;
+
+      if (node.ringMaterial && node.ring) {
+        const ringUniforms = node.ringMaterial.uniforms;
+        node.ring.worldToLocal(this.tmpB.copy(sunWorld));
+        (ringUniforms.uSunPosLocal.value as THREE.Vector3).copy(this.tmpB);
+        node.ring.worldToLocal(this.tmpB.copy(this.camera.position));
+        (ringUniforms.uCamPosLocal.value as THREE.Vector3).copy(this.tmpB);
+      }
+    }
+  }
+
+  /** Project every body anchor to screen space and move its DOM label. */
+  private updateLabels(): void {
+    if (!this.toggles.labels) return;
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    const cameraDistance = this.camera.position.length();
+
+    for (const node of this.nodes.values()) {
+      const label = node.label;
+      if (node.info.kind === 'moon') {
+        const parentNode = node.info.parent ? this.nodes.get(node.info.parent) : undefined;
+        const parentDistance = parentNode ? this.camera.position.distanceTo(parentNode.anchor.position) : Infinity;
+        const nearParent = parentDistance < Math.max(0.45, (parentNode?.visualRadius ?? 0.01) * 220);
+        if (!this.toggles.moons || !nearParent) {
+          label.style.display = 'none';
+          continue;
+        }
+      }
+      this.tmpA.copy(node.anchor.position).project(this.camera);
+      const visible = this.tmpA.z > -1 && this.tmpA.z < 1;
+      if (!visible) {
+        label.style.display = 'none';
+        continue;
+      }
+      const x = (this.tmpA.x * 0.5 + 0.5) * width;
+      const y = (-this.tmpA.y * 0.5 + 0.5) * height;
+      const onScreen = x > -80 && x < width + 80 && y > -40 && y < height + 40;
+      label.style.display = onScreen ? 'block' : 'none';
+      if (onScreen) {
+        label.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -170%)`;
+        label.style.opacity = cameraDistance > 120 ? '0.72' : '1';
+      }
+    }
+  }
+
+  /** Apply visibility toggles (ecliptic grid, orbit paths, trails, labels, moons). */
+  setToggles(partial: Partial<SceneToggles>): void {
+    this.toggles = { ...this.toggles, ...partial };
+    this.grid.visible = this.toggles.grid;
+    this.labelLayer.style.display = this.toggles.labels ? 'block' : 'none';
+    for (const node of this.nodes.values()) {
+      const isMoon = node.info.kind === 'moon';
+      if (isMoon) node.anchor.visible = this.toggles.moons;
+      if (node.orbitLine) node.orbitLine.visible = this.toggles.orbitPaths && (!isMoon || this.toggles.moons);
+      if (node.trail) node.trail.line.visible = this.toggles.trails && (!isMoon || this.toggles.moons);
+    }
+  }
+
+  getToggles(): SceneToggles {
+    return { ...this.toggles };
+  }
+
+  /**
+   * Fly the camera to a body and keep following it. The glide keeps the current azimuth
+   * but settles at a shallow (~15°) angle above the ecliptic, which shows off equatorial
+   * cloud bands and Saturn's rings instead of looking straight down the rotation axis.
+   */
+  focusBody(id: string): void {
+    const node = this.nodes.get(id);
+    if (!node) return;
+    const isStar = node.info.kind === 'star';
+    const desiredDistance = Math.max(node.visualRadius * (isStar ? 11 : 6.4), 0.0022);
+    const offset = this.tmpA.copy(this.camera.position).sub(node.anchor.position);
+    const azimuth = Math.abs(offset.x) + Math.abs(offset.z) > 1e-9 ? Math.atan2(offset.z, offset.x) : 0.9;
+    const elevation = 0.26;
+    const desiredDirection = new THREE.Vector3(
+      Math.cos(azimuth) * Math.cos(elevation),
+      Math.sin(elevation),
+      Math.sin(azimuth) * Math.cos(elevation)
+    );
+    this.focus = { id, until: this.elapsed + 1.7, desiredDistance, desiredDirection };
+    this.controls.minDistance = Math.max(node.visualRadius * 1.25, 0.00018);
+  }
+
+  clearFocus(): void {
+    this.focus = null;
+    this.controls.minDistance = 0.0004;
+  }
+
+  /** Reset the view to the full system. */
+  resetView(): void {
+    this.clearFocus();
+    this.controls.target.set(0, 0, 0);
+    this.camera.position.copy(INITIAL_CAMERA_POSITION);
+  }
+
+  /** Screen position of a body in CSS pixels (used by the smoke test). */
+  screenPositionOf(id: string): { x: number; y: number; visible: boolean } | null {
+    const node = this.nodes.get(id);
+    if (!node) return null;
+    this.tmpA.copy(node.anchor.position).project(this.camera);
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    return {
+      x: (this.tmpA.x * 0.5 + 0.5) * width,
+      y: (-this.tmpA.y * 0.5 + 0.5) * height,
+      visible: this.tmpA.z > -1 && this.tmpA.z < 1,
+    };
+  }
+
+  /** Visit every rendered body with its world position and visual radius. */
+  forEachBodyWorld(fn: (id: string, position: THREE.Vector3, visualRadius: number) => void): void {
+    for (const node of this.nodes.values()) fn(node.info.id, node.anchor.position, node.visualRadius);
+  }
+
+  getStats(): { fps: number; drawCalls: number; triangles: number; bodies: number } {
+    return {
+      fps: Math.round(this.fps),
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      bodies: this.nodes.size,
+    };
+  }
+
+  private handlePointerDown = (event: PointerEvent): void => {
+    this.pointerDown = { x: event.clientX, y: event.clientY };
+  };
+
+  private handlePointerUp = (event: PointerEvent): void => {
+    const moved = Math.hypot(event.clientX - this.pointerDown.x, event.clientY - this.pointerDown.y);
+    if (moved > 5) return; // drag, not a click
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(this.pickables, false);
+    const hit = hits[0];
+    const id = hit ? (hit.object.userData.bodyId as string) : null;
+    this.onSelect?.(id);
+  };
+
+  private resize(): void {
+    const width = this.container.clientWidth || 1;
+    const height = this.container.clientHeight || 1;
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.resizeObserver.disconnect();
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
+    this.controls.dispose();
+    this.scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(material)) material.forEach((m) => m.dispose());
+      else material?.dispose();
+    });
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+    this.labelLayer.remove();
+  }
+}
+

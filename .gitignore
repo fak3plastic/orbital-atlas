@@ -1,0 +1,10 @@
+node_modules
+dist
+*.local
+.DS_Store
+
+# Horizons raw response cache (re-created by `npm run sync:horizons`)
+cache/
+
+# smoke test artefacts
+scripts/smoke-*.png
