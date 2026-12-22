@@ -6,21 +6,25 @@
     {
       "id": "sun", "name": "Sun", "horizonsId": "10", "kind": "star", "parent": null, "center": "ssb",
       "radiusKm": 696340, "rotationHours": 609.12, "axialTiltDeg": 7.25, "color": "#ffcf6b",
+      "pole": { "ra": 286.13, "dec": 63.87 },
       "description": "G2V main-sequence star holding 99.86% of the system's mass. Reference light source for the scene."
     },
     {
       "id": "mercury", "name": "Mercury", "horizonsId": "199", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 2439.7, "rotationHours": 1407.6, "axialTiltDeg": 0.03, "color": "#a8a29e",
+      "pole": { "ra": 281.01, "dec": 61.45 },
       "description": "Smallest planet and closest to the Sun; a cratered, airless world in a 3:2 spin–orbit resonance."
     },
     {
       "id": "venus", "name": "Venus", "horizonsId": "299", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 6051.8, "rotationHours": -5832.5, "axialTiltDeg": 177.4, "color": "#e8c07a",
+      "pole": { "ra": 272.76, "dec": 67.16 },
       "description": "Runaway-greenhouse world wrapped in sulphuric-acid clouds, rotating retrograde every 243 days."
     },
     {
       "id": "earth", "name": "Earth", "horizonsId": "399", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 6371.0, "rotationHours": 23.9345, "axialTiltDeg": 23.44, "color": "#4f8fd6",
+      "pole": { "ra": 0, "dec": 90 },
       "description": "The only known ocean world with life. Its 23.44° obliquity drives the seasons."
     },
     {
@@ -31,6 +35,7 @@
     {
       "id": "mars", "name": "Mars", "horizonsId": "499", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 3389.5, "rotationHours": 24.6229, "axialTiltDeg": 25.19, "color": "#c1440e",
+      "pole": { "ra": 317.68, "dec": 52.89 },
       "description": "Cold desert planet with polar CO₂ caps, iron-oxide dust and the 22 km-high Olympus Mons."
     },
     {
@@ -46,6 +51,7 @@
     {
       "id": "jupiter", "name": "Jupiter", "horizonsId": "599", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 69911, "rotationHours": 9.925, "axialTiltDeg": 3.13, "color": "#d9a066",
+      "pole": { "ra": 268.05, "dec": 64.5 },
       "description": "Gas giant with 2.5× the mass of every other planet combined and the migrating Great Red Spot."
     },
     {
@@ -71,6 +77,7 @@
     {
       "id": "saturn", "name": "Saturn", "horizonsId": "699", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 58232, "rotationHours": 10.656, "axialTiltDeg": 26.73, "color": "#e3c48a",
+      "pole": { "ra": 40.59, "dec": 83.54 },
       "description": "Ringed gas giant; its rings span 280,000 km yet are often only ~10 m thick."
     },
     {
@@ -111,6 +118,7 @@
     {
       "id": "uranus", "name": "Uranus", "horizonsId": "799", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 25362, "rotationHours": -17.24, "axialTiltDeg": 97.77, "color": "#8fd8e0",
+      "pole": { "ra": 257.31, "dec": -15.18 },
       "description": "Ice giant tipped on its side, orbiting the Sun every 84 years with 42-year-long seasons."
     },
     {
@@ -141,6 +149,7 @@
     {
       "id": "neptune", "name": "Neptune", "horizonsId": "899", "kind": "planet", "parent": "sun", "center": "10",
       "radiusKm": 24622, "rotationHours": 16.11, "axialTiltDeg": 28.32, "color": "#4f6fe0",
+      "pole": { "ra": 299.36, "dec": 43.46 },
       "description": "Windiest world known: supersonic storms tear through its methane-blue atmosphere."
     },
     {
@@ -151,6 +160,7 @@
     {
       "id": "pluto", "name": "Pluto", "horizonsId": "999", "kind": "dwarf", "parent": "sun", "center": "10",
       "radiusKm": 1188.3, "rotationHours": -153.29, "axialTiltDeg": 122.53, "color": "#d8c0a8",
+      "pole": { "ra": 132.99, "dec": -6.16 },
       "description": "Kuiper Belt dwarf planet in a 3:2 resonance with Neptune, wrapped in nitrogen ice."
     },
     {

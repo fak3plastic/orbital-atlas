@@ -118,12 +118,12 @@ const report = await page.evaluate(async () => {
   out.info.meanBrightness = +(sum / (px.length / 4) / 3).toFixed(2);
   check('framebuffer has lit pixels (shaders compiled & drawing)', litFraction > 0.005, `lit=${litFraction}`);
 
-  // Scene anchors must agree with the ephemeris: planets sit at their heliocentric
-  // positions, the Sun is pinned to the origin (its ~0.005 AU barycentric wobble is a
-  // frame offset, not an orbital motion).
+  // Scene anchors must agree with the ephemeris after the ecliptic → scene mapping
+  // (scene = (x, z, −y): the ecliptic is the XZ plane and +Y is ecliptic north).
   let maxMismatch = 0;
   let worstBody = '';
   let sunAtOrigin = false;
+  let maxEclipticLatitude = 0;
   scene.forEachBodyWorld((id, position) => {
     const info = ephemeris.body(id);
     if (!info || info.kind === 'moon') return;
@@ -132,16 +132,49 @@ const report = await page.evaluate(async () => {
       return;
     }
     const expected = ephemeris.relativeState(id, jdNow).pos;
-    const mismatch = Math.hypot(position.x - expected[0], position.y - expected[1], position.z - expected[2]);
+    const mapped = [expected[0], expected[2], -expected[1]];
+    const mismatch = Math.hypot(position.x - mapped[0], position.y - mapped[1], position.z - mapped[2]);
     if (mismatch > maxMismatch) {
       maxMismatch = mismatch;
       worstBody = id;
     }
+    if (id !== 'pluto') {
+      const r = Math.hypot(position.x, position.y, position.z);
+      maxEclipticLatitude = Math.max(maxEclipticLatitude, Math.abs(position.y) / r);
+    }
   });
   out.info.maxPositionMismatchAu = maxMismatch;
   out.info.worstBody = worstBody;
+  out.info.maxEclipticSine = +maxEclipticLatitude.toFixed(5);
   check('Sun is pinned to the heliocentric origin', sunAtOrigin);
-  check('scene anchors match the ephemeris', maxMismatch < 1e-6, `mismatch=${maxMismatch} (${worstBody})`);
+  check('scene anchors match the ephemeris (mapped to Y-up)', maxMismatch < 1e-6, `mismatch=${maxMismatch} (${worstBody})`);
+  // Mercury's 7° inclination is the largest among the eight planets → sin(7°) ≈ 0.122
+  check('planets orbit in the horizontal ecliptic (XZ) plane', maxEclipticLatitude < 0.13, `max |sin b| = ${maxEclipticLatitude}`);
+
+  // Spin axes come from IAU pole directions (RA/Dec) mapped into the same frame.
+  const axisOf = (id) => scene.bodyAxis(id);
+  const tiltOf = (id) => {
+    const a = axisOf(id);
+    return (Math.acos(Math.min(1, a.y / Math.hypot(a.x, a.y, a.z))) * 180) / Math.PI;
+  };
+  const earthAxis = axisOf('earth');
+  out.info.axes = {
+    earth: earthAxis,
+    earthTiltDeg: +tiltOf('earth').toFixed(3),
+    jupiterTiltDeg: +tiltOf('jupiter').toFixed(3),
+    saturnTiltDeg: +tiltOf('saturn').toFixed(3),
+    uranusTiltDeg: +tiltOf('uranus').toFixed(3),
+  };
+  check(
+    "Earth's axis is tilted 23.44° from ecliptic north",
+    Math.abs(tiltOf('earth') - 23.44) < 0.15 && earthAxis.z < -0.35 && Math.abs(earthAxis.x) < 0.02,
+    JSON.stringify(out.info.axes.earth)
+  );
+  check(
+    'giant-planet axes follow their IAU poles',
+    tiltOf('jupiter') < 4 && Math.abs(tiltOf('saturn') - 28) < 2.5 && Math.abs(tiltOf('uranus') - 82.3) < 3,
+    `J=${tiltOf('jupiter').toFixed(1)} S=${tiltOf('saturn').toFixed(1)} U=${tiltOf('uranus').toFixed(1)}`
+  );
 
   // ---------- surface maps ----------
   const texInfo = atlas.getTextureInfo();

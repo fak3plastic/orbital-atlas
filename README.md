@@ -32,11 +32,24 @@ synced window.
 
 ```bash
 npm install
-npm run sync:horizons     # fetch/refresh the ephemeris bundle (already committed)
-npm run fetch:textures    # fetch the 2K surface maps into public/textures/ (already committed)
-npm run dev               # Vite dev server + /api/ephemeris middleware → http://127.0.0.1:5183
-# or
-npm run build && npm run serve   # static dist/ + API cache server on :4173
+npm run dev
+```
+
+`npm run dev` starts Vite with the `/api/ephemeris` middleware on http://127.0.0.1:5183.
+
+The ephemeris bundle (`public/data/ephemeris.json`) and the 2K surface maps (`public/textures/`) are
+already committed. To refresh them from upstream:
+
+```bash
+npm run sync:horizons
+npm run fetch:textures
+```
+
+Production build (static `dist/` + the cache API server on http://localhost:4173):
+
+```bash
+npm run build
+npm run serve
 ```
 
 Other scripts:
@@ -141,6 +154,15 @@ server/
 `CENTER='500@10'`); moons are relative to their parent's body centre. `Ephemeris.ssbState()` composes
 the parent chain, `heliocentricState()` subtracts the Sun, and every call returns `source:
 'horizons' | 'kepler'` so the UI can show live provenance (see the telemetry card).
+
+**Ecliptic ↔ scene frame.** Horizons vectors are ecliptic J2000 with **Z = ecliptic north** (the ecliptic
+is the XY plane; Earth's heliocentric |z|/r ≈ 2.6 × 10⁻⁵). The scene is three.js Y-up, so
+`src/astro/orientation.ts` maps every position and orbit ellipse with `scene = (x, z, −y)` — a proper
+rotation that puts the ecliptic in the XZ plane (where the grid, camera and OrbitControls expect it).
+`shared/catalog.json` carries the **IAU pole RA/Dec** of the Sun and all planets; the same module converts
+them to scene directions so each body's tilt group is oriented to its real spin axis (Earth → 23.44° from
+ecliptic north leaning toward ecliptic longitude 90°, Jupiter 2.1°, Saturn 28.0°, Uranus 82.3°).
+Tidally locked moons inherit their parent's pole and rotation sense.
 
 **Fallback ladder.** `loadEphemeris()` tries `GET /api/ephemeris` (backend cache, 4 s timeout), then
 `data/ephemeris.json` (static snapshot bundled by Vite), then `src/data/elements-fallback.json`

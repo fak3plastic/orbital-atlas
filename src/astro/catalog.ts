@@ -21,6 +21,8 @@ export interface BodyInfo {
   axialTiltDeg: number;
   color: string;
   description: string;
+  /** IAU north-pole direction (ICRF right ascension / declination, J2000, degrees). */
+  pole?: { ra: number; dec: number };
 }
 
 export const AU_KM = 149_597_870.7;

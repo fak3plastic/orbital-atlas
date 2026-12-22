@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { BODIES, BODY_LIST, type BodyInfo } from '../astro/catalog';
 import type { Ephemeris } from '../astro/ephemeris';
+import { eclipticToScene, poleDirectionScene } from '../astro/orientation';
 import { julianDateTdb } from '../astro/time';
 import {
   createGridMaterial,
@@ -59,9 +60,37 @@ interface BodyNode {
   orbitScale: number;
   trailSpanDays: number;
   trailSamples: number;
+  /** Signed sidereal rotation period (hours) used for the spin — moons follow the parent's sense. */
+  spinHours: number;
 }
 
 const GRID_RADII = [1, 2, 5, 10, 20, 30, 40, 50];
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Spin-axis direction (scene frame, unit length) for a body. Planets use their IAU pole
+ * (RA/Dec → ecliptic → scene); tidally locked moons inherit their parent's pole because
+ * their spin axis is (within a few degrees) the parent's axis.
+ */
+function poleDirection(id: string): [number, number, number] | null {
+  const info = BODIES[id];
+  if (!info) return null;
+  if (info.pole) return poleDirectionScene(info.pole.ra, info.pole.dec);
+  if (info.parent) return poleDirection(id === info.parent ? id : info.parent);
+  return null;
+}
+
+/**
+ * Signed rotation period in hours. Moons are tidally locked, so their spin sense follows
+ * the parent's (Uranus spins retrograde and so do its moons around Uranus's IAU pole).
+ */
+function spinHoursFor(info: BodyInfo): number {
+  if (info.kind === 'moon' && info.parent) {
+    const parent = BODIES[info.parent];
+    if (parent) return Math.sign(parent.rotationHours) * Math.abs(info.rotationHours);
+  }
+  return info.rotationHours;
+}
 /** Default overview vantage point (AU): close enough to read the inner planets. */
 const INITIAL_CAMERA_POSITION = new THREE.Vector3(0, 5.5, 9.5);
 const PICK_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
@@ -219,7 +248,13 @@ export class SolarSystemScene {
       (parentNode ? parentNode.anchor : this.scene).add(anchor);
 
       const tilt = new THREE.Group();
-      tilt.rotation.z = THREE.MathUtils.degToRad(info.axialTiltDeg);
+      const pole = poleDirection(info.id);
+      if (pole) {
+        // Orient the group so its local +Y (the spin axis) points at the body's real pole.
+        tilt.quaternion.setFromUnitVectors(UP, new THREE.Vector3(pole[0], pole[1], pole[2]).normalize());
+      } else {
+        tilt.rotation.x = -THREE.MathUtils.degToRad(info.axialTiltDeg);
+      }
       anchor.add(tilt);
 
       const visualRadius = this.scales.visualRadius[info.id] ?? 0.001;
@@ -292,6 +327,7 @@ export class SolarSystemScene {
         orbitScale: this.scales.moonOrbitScale[info.id] ?? 1,
         trailSpanDays,
         trailSamples,
+        spinHours: spinHoursFor(info),
       };
       this.nodes.set(info.id, node);
     }
@@ -310,9 +346,10 @@ export class SolarSystemScene {
       const scale = isMoon ? node.orbitScale : 1;
       const positions = new Float32Array(ellipse.length * 3);
       ellipse.forEach((p, i) => {
-        positions[i * 3] = p[0] * scale;
-        positions[i * 3 + 1] = p[1] * scale;
-        positions[i * 3 + 2] = p[2] * scale;
+        const [x, y, z] = eclipticToScene(p);
+        positions[i * 3] = x * scale;
+        positions[i * 3 + 1] = y * scale;
+        positions[i * 3 + 2] = z * scale;
       });
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -352,9 +389,9 @@ export class SolarSystemScene {
     if (info.kind === 'moon' && info.parent) {
       this.worldPositionAt(info.parent, jd, target);
       const scale = this.scales.moonOrbitScale[id] ?? 1;
-      return target.addScaledVector(this.tmpC.set(state.pos[0], state.pos[1], state.pos[2]), scale);
+      return target.addScaledVector(this.scenePosition(this.tmpC, state.pos), scale);
     }
-    return target.set(state.pos[0], state.pos[1], state.pos[2]);
+    return this.scenePosition(target, state.pos);
   }
 
   private loop = (): void => {
@@ -386,6 +423,12 @@ export class SolarSystemScene {
     }
   };
 
+  /** Ecliptic position (AU) → scene coordinates: XZ is the ecliptic plane, +Y is ecliptic north. */
+  private scenePosition(target: THREE.Vector3, pos: readonly number[], scale = 1): THREE.Vector3 {
+    const [x, y, z] = eclipticToScene([pos[0], pos[1], pos[2]]);
+    return target.set(x * scale, y * scale, z * scale);
+  }
+
   /** Place every body at its ephemeris position and advance its spin. */
   private updateBodies(jd: number): void {
     for (const info of BODY_LIST) {
@@ -397,13 +440,13 @@ export class SolarSystemScene {
         const state = this.ephemeris.relativeState(info.id, jd);
         node.anchor.position
           .copy(parent.anchor.position)
-          .addScaledVector(this.tmpA.set(state.pos[0], state.pos[1], state.pos[2]), node.orbitScale);
+          .addScaledVector(this.scenePosition(this.tmpA, state.pos), node.orbitScale);
       } else {
         const state = this.ephemeris.relativeState(info.id, jd);
-        node.anchor.position.set(state.pos[0], state.pos[1], state.pos[2]);
+        this.scenePosition(node.anchor.position, state.pos);
       }
 
-      const rotationDays = info.rotationHours / 24;
+      const rotationDays = node.spinHours / 24;
       const turns = jd / rotationDays;
       node.mesh.rotation.y = (turns - Math.floor(turns)) * Math.PI * 2;
     }
@@ -606,6 +649,14 @@ export class SolarSystemScene {
     for (const node of this.nodes.values()) {
       fn(node.info.id, node.anchor.getWorldPosition(new THREE.Vector3()), node.visualRadius);
     }
+  }
+
+  /** World-space spin axis of a body (unit length) — eclipse/pole orientation for tests and UI. */
+  bodyAxis(id: string): { x: number; y: number; z: number } | null {
+    const node = this.nodes.get(id);
+    if (!node) return null;
+    const axis = new THREE.Vector3(0, 1, 0).transformDirection(node.mesh.matrixWorld);
+    return { x: axis.x, y: axis.y, z: axis.z };
   }
 
   getStats(): { fps: number; drawCalls: number; triangles: number; bodies: number } {
