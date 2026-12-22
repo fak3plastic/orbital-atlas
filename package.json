@@ -13,6 +13,7 @@
     "preview": "vite preview --open",
     "serve": "node server/api.mjs",
     "sync:horizons": "node scripts/sync-horizons.mjs",
+    "fetch:textures": "node scripts/fetch-textures.mjs",
     "validate:ephemeris": "node scripts/validate-ephemeris.mjs",
     "test": "vitest run",
     "test:watch": "vitest",

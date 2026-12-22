@@ -8,9 +8,11 @@ synced window.
 
 ![overview](docs/overview.png)
 
-| Saturn — ring transparency, gaps, planet shadow | Earth — oceans, clouds, night lights |
+| Saturn — real ring alpha strip, gaps, shadows | Earth — day map, clouds, city lights |
 | --- | --- |
 | ![Saturn](docs/saturn.png) | ![Earth](docs/earth.png) |
+| **Mars** — real albedo map, three-quarter lighting | **Moon** — real map, focused from the Sun's side |
+| ![Mars](docs/mars.png) | ![Moon](docs/moon.png) |
 
 ## What's in the box
 
@@ -19,17 +21,19 @@ synced window.
 | **Ephemeris pipeline** | `scripts/sync-horizons.mjs` pulls `ELEMENTS` + `VECTORS` for 31 bodies, fits drift-free mean elements, and writes a compact bundle (`public/data/ephemeris.json`, 456 KiB, 5,938 state vectors) |
 | **Backend cache** | `server/api.mjs` serves `/api/ephemeris` (+ `/api/health`, `/api/ephemeris/sync`) with ETag/TTL caching; the same middleware is mounted in the Vite dev server |
 | **Runtime propagation** | Cubic **Hermite** interpolation of position *and* velocity inside the Horizons window; two-body **Kepler** propagation (with secular apsidal/nodal rates) outside it. Every query reports which source it used |
-| **Rendering** | Custom GLSL **Cook-Torrance PBR** planetary surfaces (GGX NDF, Smith geometry, Schlick Fresnel, procedural 3D-noise albedo/bump/roughness, gas bands, Earth oceans/clouds/city lights, atmospheric limb scattering) |
-| **Saturn's rings** | Separate shader: radial optical-depth bands, Maxwell/Cassini/Encke gaps, forward scattering, **alpha transparency**, planet shadow on the ring and ring shadow projected onto the planet |
+| **Surface maps** | Real equirectangular maps for **all 8 planets** + the Moon + the Sun + Saturn's ring alpha strip: Mercury, Venus, Earth (day / night / clouds), Mars, Jupiter, Saturn (+ rings), Uranus, Neptune (`scripts/fetch-textures.mjs`, 13 maps, 6.1 MiB) |
+| **Rendering** | Custom GLSL **Cook-Torrance PBR** (GGX NDF, Smith geometry, Schlick Fresnel) over the real maps: ocean gloss derived from the day map, bump, clouds, night-side city lights, atmospheric limb scattering. Bodies without a map (Pluto, most moons) fall back to the procedural 3D-noise surface shader |
+| **Saturn's rings** | Separate shader: **alpha transparency** driven by the real radial optical-depth strip (C/B/A rings, Cassini + Encke gaps), forward scattering, planet shadow on the ring and ring shadow projected onto the planet |
 | **Scene layers** | Ecliptic grid (AU rings + 30° spokes + ticks), Keplerian orbit paths, fading motion trails sampled from the ephemeris, DOM labels, moon systems — all toggleable |
 | **Time control** | Date/time scrubber (1-minute resolution) with play/pause, speed presets from real time to 1 yr/s, date picker, ±1 day, "Now", and a coverage band showing where Horizons interpolation applies |
-| **Telemetry** | Distance from Sun/Earth, light time, orbital speed, ecliptic longitude/latitude, mean elements, rotation, provenance badge |
+| **Telemetry** | Distance from Sun/Earth, light time, orbital speed, ecliptic longitude/latitude, mean elements, rotation, provenance badge, map credit |
 
 ## Quick start
 
 ```bash
 npm install
 npm run sync:horizons     # fetch/refresh the ephemeris bundle (already committed)
+npm run fetch:textures    # fetch the 2K surface maps into public/textures/ (already committed)
 npm run dev               # Vite dev server + /api/ephemeris middleware → http://127.0.0.1:5183
 # or
 npm run build && npm run serve   # static dist/ + API cache server on :4173
@@ -39,9 +43,9 @@ Other scripts:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | 38 Vitest unit tests for time, Kepler solver, Hermite interpolation and the real bundle |
+| `npm test` | 42 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest |
 | `npm run validate:ephemeris` | Queries Horizons again and reports the interpolation / fallback error in km for every body |
-| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 23 checks + screenshots |
+| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 28 checks + screenshots |
 | `npm run check:fallbacks` | Browser check of the static-snapshot and Kepler-only fallback paths |
 | `npm run typecheck` | `tsc -b` over app + node configs |
 
@@ -52,6 +56,9 @@ shared/catalog.json ──► scripts/sync-horizons.mjs ──► cache/raw/*.js
                               │                        cache/ephemeris.json  (backend cache)
                               │                        public/data/ephemeris.json (static snapshot)
                               └──────────────────────► src/data/elements-fallback.json (Kepler-only mode)
+
+scripts/fetch-textures.mjs ──► public/textures/*.jpg|png   (2K equirectangular maps)
+                              └─► src/data/textures.json   (manifest: body → role → file)
 ```
 
 **Targets** — `shared/catalog.json` is the single source of truth: 31 bodies with their Horizons ids,
@@ -112,12 +119,16 @@ src/
     catalog.ts      typed view of shared/catalog.json
   scene/            three.js layer (imperative, one class)
     SolarSystemScene.ts  scene graph, loop, picking, labels, toggles, camera focus
-    planetLooks.ts       per-body look-dev presets
+    textures.ts          loads the 2K surface maps listed in src/data/textures.json
+    planetLooks.ts       per-body look-dev presets (procedural fallback + material params)
     scale.ts             visual scale rules (positions true, sizes exaggerated)
-    materials/           planetMaterial (PBR), ringMaterial, sunMaterial, helpers
+    materials/           planetMaterial (PBR + maps), ringMaterial, sunMaterial, helpers
     shaders/common.glsl.ts  simplex noise, fBm, ACES + sRGB output transform
   components/       Viewport, TimeScrubber, TogglePanel, BodyPicker, InfoCard
   hooks/useSimClock.ts   rAF clock mirrored to React at ~11 Hz
+public/
+  data/ephemeris.json   Horizons bundle (static snapshot)
+  textures/*.jpg|png    2K equirectangular surface maps + Saturn ring strip
 server/
   horizons.mjs      Horizons client + parsers (raw response disk cache)
   elements.mjs      state → elements, mean-element least-squares fit
@@ -150,35 +161,59 @@ re-running `npm run sync:horizons` is instant and works offline.
 
 ## Rendering notes
 
+### Surface maps (`scripts/fetch-textures.mjs`, `src/scene/textures.ts`)
+
+`npm run fetch:textures` downloads the 2K (2048×1024) equirectangular map set into `public/textures/` and
+writes `src/data/textures.json`; `loadTextures()` loads every file once at boot (before the scene is built,
+so the first frame already shows the maps). Any body without a map keeps the procedural shader.
+
+| Body | Maps | How the shader uses them |
+| --- | --- | --- |
+| Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Moon | `albedo` | base colour (sRGB → linear by the sampler) + subtle procedural grain / zonal streaks |
+| Earth | `albedo`, `clouds`, `night` | land/ocean albedo; **ocean mask derived from the day map** (`b − r`) drives roughness 0.15 vs 0.86 and flattens the bump; cloud map blended on top (`uv.x` drifts slowly with sim time) and attenuates night lights; night map adds city-light emission on the dark side |
+| Saturn | `albedo`, `ring` | globe map; the 2048×125 ring strip (inner → outer, alpha = optical depth, with C/B/A rings and the Cassini + Encke gaps) replaces the procedural ring profile |
+| Sun | `sun` | photosphere luminance modulates the animated granulation emission (sunspots survive) |
+
+Bodies **without** a map in this set — Pluto and the moons other than the Moon — still render with the
+procedural shader, and the telemetry card says which path a body uses.
+
 ### PBR planetary shader (`scene/materials/planetMaterial.ts`)
 
-* Vertex → fragment passes the object-space position/normal; lighting is computed in the mesh's local
-  frame (sun and camera positions are transformed into object space once per frame).
+* Vertex → fragment passes the object-space position/normal **and the `uv`** (used for map sampling);
+  lighting is computed in the mesh's local frame (sun and camera positions are transformed into object
+  space once per frame).
 * **BRDF**: GGX/Trowbridge-Reitz NDF, Smith-GGX geometry term, Schlick Fresnel, Lambert diffuse, energy
   conservation via `(1 − F)`, one directional sun light (intensity π, so albedo 1 × N·L = 1 → 1.0 linear).
-* **Procedural surface** from 3D simplex noise in object space (no UV seams, pattern rotates with the body):
-  * `rocky` — regolith fBm + ridged crater field + optional polar caps (Mars, Pluto)
-  * `gas` / `ice` — turbulent latitude bands with longitude waviness, zonal streaks, storm spot
-    (Jupiter's Great Red Spot, Neptune's dark spot), limb darkening
-  * `terrestrial` — continental fBm mask, depth-graded ocean with low roughness (glossy), arid biome mask,
-    ice caps, drifting clouds, night-side city lights clustered by a second noise field
+* **Mapped path** (`uUseAlbedo = 1`): `albedo = texture2D(uAlbedoMap, uv).rgb` plus type-specific
+  post-processing (terrestrial water/cloud/night masks, granular detail for rock and ice, streak detail for
+  gas giants).
+* **Procedural path** (no map) from 3D simplex noise in object space (no UV seams, pattern rotates with the
+  body):
+  * `rocky` — regolith fBm + ridged crater field + optional polar caps (Pluto and most moons)
+  * `gas` / `ice` — turbulent latitude bands with longitude waviness, zonal streaks, storm spot, limb darkening
+  * `terrestrial` — continental fBm mask, depth-graded ocean, ice caps, drifting clouds, clustered city lights
   * `icy` — bright ice fBm with ridged fracture networks (Europa, Enceladus, the Saturnian/Uranian moons)
-* Bump from finite differences of a 3-octave fBm height field on the tangent plane.
+* Bump from finite differences of a 3-octave fBm height field on the tangent plane (masked off over mapped
+  oceans).
 * **Ring shadow on the planet**: the fragment traces its ray towards the sun in local space and tests where
   it crosses the ring plane (local `y = 0`), attenuating light with the same annulus + gap structure the
   ring shader draws.
 * Output goes through an ACES filmic curve + sRGB encode in GLSL, because three.js only applies its colour
   space pass to built-in materials (`renderer.toneMapping = NoToneMapping`).
+* **Focus camera**: selecting a body glides to 6.4 visual radii, 40° off the sub-solar azimuth and ~15°
+  above the ecliptic, so globes are three-quarter lit (never a crescent) and bands/rings read side-on.
+
 
 ### Ring shader (`scene/materials/ringMaterial.ts`)
 
 Ring geometry lies in the local XZ plane at 1.24–2.28 planet radii. The fragment shader derives the radius
-from the local position (no UVs) and builds: broad fBm-warped banding, fine ringlets, micro break-up, a
-radial optical-depth envelope (faint C ring, dense B ring, thinner A ring) and four gaps — Maxwell
-(rn 0.20), an inner division (0.46), **Cassini (0.72)** and **Encke (0.93)**. Alpha is
-`density × gaps × edge fade × opacity` with normal blending and `depthWrite: false`. The planet's shadow is
-a soft ray–sphere test in local space (`tca = −p·L`, penumbra via `smoothstep(0.94, 1.04, √d²)`), and the
-rings get a forward-scattering boost at shallow viewing angles.
+from the local position (no UVs). With the ring strip bound it samples `vec2(rn, 0.5)` (rn = 0 at the inner
+edge) and uses `strip.a` as optical depth and `strip.rgb` (warmed slightly toward beige) as colour, with a
+micro-noise modulation; without it, the procedural profile takes over: broad fBm-warped banding, fine
+ringlets, a radial optical-depth envelope and four gaps — Maxwell (0.20), inner division (0.46), **Cassini
+(0.72)** and **Encke (0.93)**. Alpha is `density × opacity` with normal blending and `depthWrite: false`.
+The planet's shadow is a soft ray–sphere test in local space (`tca = −p·L`, penumbra via
+`smoothstep(0.94, 1.04, √d²)`), and the rings get a forward-scattering boost at shallow viewing angles.
 
 ### Scale
 
@@ -195,10 +230,14 @@ Saturn's inner moons clear the A ring. Lunar distances, rotation periods and axi
   tangents at nodes, and ephemeris sanity against the real bundle (Earth 0.98–1.02 AU, Moon 356–407 k km,
   speeds, ordering, smooth Horizons→Kepler hand-over, moon composition, closed orbit ellipses, Kepler-only
   bundle).
+* **Texture tests** (`src/data/textures.test.ts`, 4 tests): manifest declares source/attribution, all 8
+  planets + Moon have an albedo map, Earth has night + clouds, Saturn has the ring strip, and every entry
+  is a real JPEG/PNG file of the expected size in `public/textures/`.
 * **Validator** (`scripts/validate-ephemeris.mjs`): live Horizons ground truth in km (table above).
-* **Smoke test** (`scripts/smoke.mjs`): boots Vite + the API middleware in headless Edge/Chrome, reads
-  pixels back from the framebuffer, checks provenance badges, scrubber (slider + buttons), layer toggles,
-  camera focus and pause behaviour, and writes `scripts/smoke-*.png`.
+* **Smoke test** (`scripts/smoke.mjs`, 28 checks): boots Vite + the API middleware in headless
+  Edge/Chrome, reads pixels back from the framebuffer, verifies every manifest texture loaded and that all
+  8 planets + Moon have a surface map bound, checks provenance badges, scrubber (slider + buttons), layer
+  toggles, planet and moon camera focus, pause behaviour, and writes `scripts/smoke-*.png`.
 * **Fallback ladder check** (`npm run check:fallbacks`): serves the static `dist/` without any API and
   asserts the app loads from the static snapshot, then blocks `data/ephemeris.json` too and asserts it
   still renders 31 bodies from the bundled Keplerian elements.
@@ -213,5 +252,10 @@ Saturn's inner moons clear the A ring. Lunar distances, rotation periods and axi
 ## Attribution
 
 Ephemerides: NASA/JPL SSD Horizons API (DE441). Simplex noise: Ashima Arts / Ian McEwan (MIT).
+
+Surface maps: [Solar System Scope](https://www.solarsystemscope.com/textures/) textures, licensed
+**CC BY 4.0**, based on NASA elevation and imagery data (2K equirectangular set: Mercury, Venus, Earth
+day/night/clouds, Mars, Jupiter, Saturn + ring alpha, Uranus, Neptune, Moon, Sun). The map credit is shown
+in the telemetry card and in the header status strip.
 
 

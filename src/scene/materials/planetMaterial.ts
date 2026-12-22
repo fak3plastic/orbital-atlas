@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { NOISE_GLSL, TONEMAP_GLSL } from '../shaders/common.glsl';
+import type { BodyMaps } from '../textures';
 
 /**
  * Cook-Torrance PBR planetary surface shader.
@@ -45,6 +46,8 @@ export interface PlanetLook {
   atmosphere?: { color: string; strength: number; power: number };
   nightColor?: string;
   nightStrength?: number;
+  /** Cloud opacity when a cloud map is bound (terrestrial bodies). */
+  cloudAmount?: number;
   /** Ring annulus in planet radii (also drives the ring shadow on the surface). */
   ring?: { inner: number; outer: number; opacity: number };
   seed?: number;
@@ -53,10 +56,12 @@ export interface PlanetLook {
 const VERTEX_SHADER = /* glsl */ `
 varying vec3 vObjPos;
 varying vec3 vObjNormal;
+varying vec2 vUv;
 
 void main() {
   vObjPos = position;
   vObjNormal = normal;
+  vUv = uv;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
@@ -91,9 +96,17 @@ uniform float uAtmoPower;
 uniform vec3 uNightColor;
 uniform float uNightStrength;
 uniform vec4 uRing;
+uniform sampler2D uAlbedoMap;
+uniform sampler2D uNightMap;
+uniform sampler2D uCloudMap;
+uniform float uUseAlbedo;
+uniform float uUseNight;
+uniform float uUseClouds;
+uniform float uCloudAmount;
 
 varying vec3 vObjPos;
 varying vec3 vObjNormal;
+varying vec2 vUv;
 
 ${NOISE_GLSL}
 ${TONEMAP_GLSL}
@@ -109,21 +122,37 @@ void main() {
   vec3 N = normalize(vObjNormal);
   float lat = asin(clamp(p.y, -1.0, 1.0));
 
-  // ---- bump-mapped normal from finite differences of the procedural height field
-  float h0 = fbm3(p * uNoiseScale + uSeed);
-  vec3 up = abs(p.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-  vec3 t1 = normalize(cross(p, up));
-  vec3 t2 = cross(p, t1);
-  float eps = 0.04;
-  float h1 = fbm3(normalize(p + t1 * eps) * uNoiseScale + uSeed);
-  float h2 = fbm3(normalize(p + t2 * eps) * uNoiseScale + uSeed);
-  N = normalize(N - uBump * ((h1 - h0) * t1 + (h2 - h0) * t2));
-
   vec3 albedo = uAlbedoA;
   float roughness = uRoughness;
   float nightMask = 0.0;
+  float waterMask = 0.0;
+  float cloudCover = 0.0;
+  float bumpMask = 1.0;
 
-  if (uSurface > 0.5 && uSurface < 2.5) {
+  if (uUseAlbedo > 0.5) {
+    // ---------- real equirectangular surface map (2K, sRGB decoded by the sampler) ----------
+    vec3 mapAlbedo = texture2D(uAlbedoMap, vUv).rgb;
+    albedo = mapAlbedo;
+
+    if (uSurface > 2.5 && uSurface < 3.5) {
+      // terrestrial: water is the blue-dominant pixels; clouds come from the cloud map
+      waterMask = clamp((mapAlbedo.b - mapAlbedo.r) * 3.4, 0.0, 1.0);
+      float rawClouds = uUseClouds > 0.5 ? texture2D(uCloudMap, vUv + vec2(uTime * 0.01, 0.0)).r : 0.0;
+      cloudCover = smoothstep(0.02, 0.72, rawClouds) * uCloudAmount;
+      albedo = mix(albedo, vec3(0.82, 0.86, 0.90), cloudCover);
+      roughness = mix(mix(0.86, 0.15, waterMask), 0.92, cloudCover);
+      nightMask = 1.0 - cloudCover;
+      bumpMask = 1.0 - waterMask; // oceans are smoother than land
+    } else if (uSurface > 0.5 && uSurface < 2.5) {
+      // gas / ice giants: map + faint zonal streak detail for close-ups
+      float streak = fbm(vec3(p.x * uNoiseScale * 3.0, lat * uNoiseScale * 9.0, p.z * uNoiseScale * 3.0) + uSeed);
+      albedo *= 0.955 + 0.09 * streak;
+    } else {
+      // rocky / icy bodies: map + subtle procedural grain
+      float grain = fbm(p * uNoiseScale * 4.0 + uSeed);
+      albedo *= 0.93 + 0.14 * grain;
+    }
+  } else if (uSurface > 0.5 && uSurface < 2.5) {
     // ---------- gas & ice giants: turbulent latitude bands + storm spot ----------
     float warp = fbm(vec3(p.x * uNoiseScale, p.y * uNoiseScale * 0.3, p.z * uNoiseScale) + uSeed);
     float swirl = fbm(p * uNoiseScale * 1.8 + uSeed + 21.0);
@@ -177,6 +206,17 @@ void main() {
     float cap = smoothstep(1.0 - uPoleIce, 1.0 - uPoleIce * 0.55, abs(lat));
     albedo = mix(albedo, vec3(0.82, 0.84, 0.86), cap * step(0.001, uPoleIce));
   }
+
+  // ---- bump-mapped normal from finite differences of the procedural height field
+  // (masked by bumpMask so mapped oceans stay flat and glossy)
+  float h0 = fbm3(p * uNoiseScale + uSeed);
+  vec3 up = abs(p.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 t1 = normalize(cross(p, up));
+  vec3 t2 = cross(p, t1);
+  float eps = 0.04;
+  float h1 = fbm3(normalize(p + t1 * eps) * uNoiseScale + uSeed);
+  float h2 = fbm3(normalize(p + t2 * eps) * uNoiseScale + uSeed);
+  N = normalize(N - (uBump * bumpMask) * ((h1 - h0) * t1 + (h2 - h0) * t2));
 `;
 
 const FRAGMENT_LIGHTING = /* glsl */ `
@@ -224,9 +264,11 @@ const FRAGMENT_LIGHTING = /* glsl */ `
 
   // faint ambient so the night side never goes fully black
   color += albedo * 0.03 * (0.65 + 0.35 * N.y);
-  // night-side emission (city lights)
+  // night-side emission (city lights) — from the night map when present, else procedural
   float nightSide = smoothstep(0.12, -0.15, dot(N, L));
-  color += uNightColor * uNightStrength * nightMask * nightSide;
+  vec3 nightEmission = uNightColor * nightMask;
+  if (uUseNight > 0.5) nightEmission = texture2D(uNightMap, vUv).rgb * (1.0 - cloudCover * 0.9);
+  color += nightEmission * uNightStrength * nightSide;
   // atmospheric limb scattering
   float rim = pow(1.0 - NdotV, uAtmoPower) * smoothstep(-0.25, 0.45, dot(N, L));
   color += uAtmoColor * rim * uAtmoStrength;
@@ -246,8 +288,17 @@ export interface PlanetUniforms {
   uTime: THREE.IUniform<number>;
 }
 
-/** Build the PBR surface material for one body. Mesh radius is expected to be 1 (unit sphere). */
-export function createPlanetMaterial(look: PlanetLook): THREE.ShaderMaterial {
+/** 1×1 white texture bound to map samplers until (or unless) a real map is supplied. */
+const PLACEHOLDER_TEXTURE = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+PLACEHOLDER_TEXTURE.needsUpdate = true;
+
+/**
+ * Build the PBR surface material for one body. Mesh radius is expected to be 1 (unit sphere).
+ * When `maps` contains a real equirectangular surface map the shader samples it instead of
+ * synthesising the albedo; roughness, bump, night lights and clouds are derived from the
+ * maps as well (see FRAGMENT_SURFACE).
+ */
+export function createPlanetMaterial(look: PlanetLook, maps?: BodyMaps): THREE.ShaderMaterial {
   const ring = look.ring;
   const spot = look.spot;
   const material = new THREE.ShaderMaterial({
@@ -290,6 +341,13 @@ export function createPlanetMaterial(look: PlanetLook): THREE.ShaderMaterial {
       uRing: {
         value: new THREE.Vector4(ring ? ring.inner : 1.2, ring ? ring.outer : 2.3, ring ? ring.opacity : 0, ring ? 1 : 0),
       },
+      uAlbedoMap: { value: maps?.albedo ?? PLACEHOLDER_TEXTURE },
+      uNightMap: { value: maps?.night ?? PLACEHOLDER_TEXTURE },
+      uCloudMap: { value: maps?.clouds ?? PLACEHOLDER_TEXTURE },
+      uUseAlbedo: { value: maps?.albedo ? 1 : 0 },
+      uUseNight: { value: maps?.night ? 1 : 0 },
+      uUseClouds: { value: maps?.clouds ? 1 : 0 },
+      uCloudAmount: { value: look.cloudAmount ?? 0.9 },
     },
   });
   return material;

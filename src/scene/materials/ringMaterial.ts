@@ -36,6 +36,8 @@ uniform float uExposure;
 uniform vec3 uTintA;
 uniform vec3 uTintB;
 uniform vec4 uRing; // inner, outer, opacity, seed
+uniform sampler2D uRingMap;
+uniform float uUseRingMap;
 
 varying vec3 vObjPos;
 
@@ -65,11 +67,21 @@ void main() {
   gaps *= bandGap(rn, 0.72, 0.055, 0.94);
   gaps *= bandGap(rn, 0.93, 0.014, 0.82);
 
-  // Soft inner/outer edges
+  // Soft inner/outer edges of the procedural profile
   float edge = smoothstep(0.0, 0.06, rn) * (1.0 - smoothstep(0.88, 1.0, rn));
-  float alpha = clamp(density * gaps * edge * uRing.z, 0.0, 1.0);
 
-  vec3 base = mix(uTintA, uTintB, smoothstep(0.32, 0.8, density)) * (0.75 + 0.35 * density);
+  float alpha;
+  vec3 base;
+  if (uUseRingMap > 0.5) {
+    // Radial alpha strip (x: inner → outer edge, y: constant): real ring optical depth
+    vec4 strip = texture2D(uRingMap, vec2(clamp(rn, 0.0, 1.0), 0.5));
+    alpha = clamp(strip.a * (0.88 + 0.24 * micro) * uRing.z, 0.0, 1.0);
+    // The strip is a neutral grey ramp — warm it towards the ring's observed beige tint
+    base = strip.rgb * vec3(1.14, 1.0, 0.82) * 1.12;
+  } else {
+    alpha = clamp(density * gaps * edge * uRing.z, 0.0, 1.0);
+    base = mix(uTintA, uTintB, smoothstep(0.32, 0.8, density)) * (0.75 + 0.35 * density);
+  }
 
   // Lighting: the ring is a flat annulus with normal +Y in planet-local space
   vec3 p = vec3(vObjPos.x, 0.0, vObjPos.z);
@@ -96,8 +108,10 @@ void main() {
 `;
 
 const srgb = (hex: string) => new THREE.Color(hex).convertSRGBToLinear();
+const PLACEHOLDER_RING = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+PLACEHOLDER_RING.needsUpdate = true;
 
-export function createRingMaterial(look: RingLook): THREE.ShaderMaterial {
+export function createRingMaterial(look: RingLook, ringMap?: THREE.Texture): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: VERTEX_SHADER,
     fragmentShader: FRAGMENT_SHADER,
@@ -114,6 +128,8 @@ export function createRingMaterial(look: RingLook): THREE.ShaderMaterial {
       uTintA: { value: srgb(look.tintA) },
       uTintB: { value: srgb(look.tintB) },
       uRing: { value: new THREE.Vector4(look.inner, look.outer, look.opacity, 4.0) },
+      uRingMap: { value: ringMap ?? PLACEHOLDER_RING },
+      uUseRingMap: { value: ringMap ? 1 : 0 },
     },
   });
 }

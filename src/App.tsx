@@ -8,19 +8,23 @@ import { TogglePanel } from './components/TogglePanel';
 import { Viewport, type FocusRequest, type ViewportStats } from './components/Viewport';
 import { useSimClock } from './hooks/useSimClock';
 import type { SceneToggles, SolarSystemScene } from './scene/SolarSystemScene';
+import { loadTextures, mappedBodies, type TextureSet } from './scene/textures';
 
-/** Boot screen until the ephemeris bundle (backend cache or static snapshot) is ready. */
+/** Boot screen until the ephemeris bundle and the surface maps are ready. */
 export default function App() {
   const [result, setResult] = useState<EphemerisLoadResult | null>(null);
+  const [textures, setTextures] = useState<TextureSet | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    loadEphemeris()
-      .then((loaded) => {
+    Promise.all([loadEphemeris(), loadTextures()])
+      .then(([loaded, textureSet]) => {
         if (cancelled) return;
         for (const warning of loaded.warnings) console.info(`[ephemeris] ${warning}`);
+        for (const failure of textureSet.failed) console.warn(`[textures] ${failure}`);
         setResult(loaded);
+        setTextures(textureSet);
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message);
@@ -38,24 +42,26 @@ export default function App() {
       </div>
     );
   }
-  if (!result) {
+  if (!result || !textures) {
     return (
       <div className="boot-screen">
         <div className="boot-orbit" aria-hidden="true" />
         <h1>Orbital Atlas</h1>
-        <p>Loading JPL Horizons ephemerides…</p>
+        <p>Loading JPL Horizons ephemerides and surface maps…</p>
       </div>
     );
   }
-  return <Atlas result={result} />;
+  return <Atlas result={result} textures={textures} />;
 }
 
 interface AtlasProps {
   result: EphemerisLoadResult;
+  textures: TextureSet;
 }
 
-function Atlas({ result }: AtlasProps) {
+function Atlas({ result, textures }: AtlasProps) {
   const { ephemeris, bundle, origin } = result;
+  const mappedCount = useMemo(() => mappedBodies(textures).length, [textures]);
   const meta = bundle.meta;
 
   const clock = useSimClock(Date.now());
@@ -134,8 +140,10 @@ function Atlas({ result }: AtlasProps) {
       ephemeris,
       bundle,
       origin,
+      textures,
       clock: clockRef,
       getStats: () => scene.getStats(),
+      getTextureInfo: () => scene.getTextureInfo(),
       getToggles: () => scene.getToggles(),
       setTime: (ms: number) => clock.setNowMs(ms),
       select: (id: string) => handlePick(id),
@@ -146,12 +154,13 @@ function Atlas({ result }: AtlasProps) {
     return () => {
       delete (window as unknown as { __atlas?: typeof api }).__atlas;
     };
-  }, [scene, ephemeris, bundle, origin, clockRef, clock, handlePick, handleOverview]);
+  }, [scene, ephemeris, bundle, origin, textures, clockRef, clock, handlePick, handleOverview]);
 
   return (
     <div className="app">
       <Viewport
         ephemeris={ephemeris}
+        textures={textures}
         clockRef={clockRef}
         toggles={toggles}
         focusRequest={focusRequest}
@@ -178,6 +187,9 @@ function Atlas({ result }: AtlasProps) {
           <span className="status-detail">
             {meta.bodyCount} bodies · {meta.sampleCount.toLocaleString('en-US')} state vectors
           </span>
+          <span className="status-detail" data-testid="map-count">
+            {mappedCount} surface maps · 2K equirectangular
+          </span>
           {stats && (
             <span className="status-detail" data-testid="fps">
               {stats.fps} fps · {stats.drawCalls} draws
@@ -192,7 +204,12 @@ function Atlas({ result }: AtlasProps) {
       </aside>
 
       <aside className="right-rail">
-        <InfoCard ephemeris={ephemeris} bodyId={selectedId} nowMs={clock.nowMs} />
+        <InfoCard
+          ephemeris={ephemeris}
+          bodyId={selectedId}
+          nowMs={clock.nowMs}
+          hasSurfaceMap={!!selectedId && !!textures.maps[selectedId]?.albedo}
+        />
       </aside>
 
       <footer className="bottom-rail">

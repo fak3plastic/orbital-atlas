@@ -7,12 +7,14 @@ interface InfoCardProps {
   ephemeris: Ephemeris;
   bodyId: string | null;
   nowMs: number;
+  /** True when a real equirectangular surface map is bound to this body. */
+  hasSurfaceMap?: boolean;
 }
 
 const LIGHT_SPEED_KM_S = 299_792.458;
 
 /** Live telemetry for the selected body at the current simulation time. */
-export function InfoCard({ ephemeris, bodyId, nowMs }: InfoCardProps) {
+export function InfoCard({ ephemeris, bodyId, nowMs, hasSurfaceMap = false }: InfoCardProps) {
   if (!bodyId || !BODIES[bodyId]) {
     return (
       <section className="info-card glass" aria-label="Body details">
@@ -133,6 +135,11 @@ export function InfoCard({ ephemeris, bodyId, nowMs }: InfoCardProps) {
         </span>
         <span className="source-detail">
           frame: {relative.frame === 'ssb' ? 'barycentric' : `relative to ${body.parent ?? 'parent'}`}
+        </span>
+        <span className="source-detail" data-testid="map-source">
+          {hasSurfaceMap
+            ? 'surface map: 2K equirectangular · Solar System Scope / NASA (CC BY 4.0)'
+            : 'surface: procedural shader (no map in the 2K set)'}
         </span>
       </footer>
     </section>

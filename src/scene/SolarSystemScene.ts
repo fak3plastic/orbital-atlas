@@ -15,6 +15,7 @@ import { createRingGeometry, createRingMaterial } from './materials/ringMaterial
 import { createSunMaterial } from './materials/sunMaterial';
 import { lookFor } from './planetLooks';
 import { computeSceneScales, type SceneScales } from './scale';
+import type { TextureSet } from './textures';
 
 export interface SceneToggles {
   grid: boolean;
@@ -29,6 +30,8 @@ export interface SolarSystemSceneOptions {
   ephemeris: Ephemeris;
   /** Mutable clock read every frame (`{ nowMs }` is updated by the React loop). */
   clock: { nowMs: number };
+  /** Preloaded planetary surface maps (bodies without a map fall back to the procedural shader). */
+  textures?: TextureSet | null;
   onSelect?: (id: string | null) => void;
   toggles?: Partial<SceneToggles>;
 }
@@ -79,6 +82,7 @@ export class SolarSystemScene {
 
   private readonly container: HTMLElement;
   private readonly clock: { nowMs: number };
+  private readonly textures: TextureSet | null;
   private readonly onSelect?: (id: string | null) => void;
   private readonly scales: SceneScales;
   private readonly nodes = new Map<string, BodyNode>();
@@ -110,6 +114,7 @@ export class SolarSystemScene {
     this.container = options.container;
     this.ephemeris = options.ephemeris;
     this.clock = options.clock;
+    this.textures = options.textures ?? null;
     this.onSelect = options.onSelect;
     this.toggles = { ...this.toggles, ...(options.toggles ?? {}) };
     this.scales = computeSceneScales(options.ephemeris);
@@ -149,7 +154,7 @@ export class SolarSystemScene {
     this.grid = this.createGrid();
     this.scene.add(this.grid);
 
-    this.sunMaterial = createSunMaterial();
+    this.sunMaterial = createSunMaterial(this.textures?.maps.sun?.sun);
     this.buildBodies();
     this.setToggles(this.toggles);
 
@@ -218,11 +223,12 @@ export class SolarSystemScene {
       anchor.add(tilt);
 
       const visualRadius = this.scales.visualRadius[info.id] ?? 0.001;
+      const maps = this.textures?.maps[info.id];
       let material: THREE.ShaderMaterial;
       if (info.kind === 'star') {
         material = this.sunMaterial;
       } else {
-        material = createPlanetMaterial(lookFor(info.id) ?? FALLBACK_LOOK);
+        material = createPlanetMaterial(lookFor(info.id) ?? FALLBACK_LOOK, maps);
       }
 
       const mesh = new THREE.Mesh(sphere, material);
@@ -234,13 +240,16 @@ export class SolarSystemScene {
       let ringMaterial: THREE.ShaderMaterial | undefined;
       const look = lookFor(info.id);
       if (look?.ring) {
-        ringMaterial = createRingMaterial({
-          inner: look.ring.inner,
-          outer: look.ring.outer,
-          opacity: look.ring.opacity,
-          tintA: '#6d5c48',
-          tintB: '#e8d5aa',
-        });
+        ringMaterial = createRingMaterial(
+          {
+            inner: look.ring.inner,
+            outer: look.ring.outer,
+            opacity: look.ring.opacity,
+            tintA: '#6d5c48',
+            tintB: '#e8d5aa',
+          },
+          maps?.ring
+        );
         ring = new THREE.Mesh(createRingGeometry(look.ring.inner, look.ring.outer), ringMaterial);
         ring.scale.setScalar(visualRadius);
         ring.renderOrder = 2;
@@ -359,6 +368,8 @@ export class SolarSystemScene {
 
     const jd = julianDateTdb(this.clock.nowMs);
     this.updateBodies(jd);
+    // Refresh world matrices before anything reads a body's world position (moons are nested).
+    this.scene.updateMatrixWorld(true);
     this.updateTrails(jd);
     this.updateFocus(dtReal);
     this.controls.update();
@@ -426,7 +437,8 @@ export class SolarSystemScene {
     if (!this.focus) return;
     const node = this.nodes.get(this.focus.id);
     if (!node) return;
-    const target = node.anchor.position;
+    // World position: for moons the anchor sits in the parent's local frame.
+    const target = node.anchor.getWorldPosition(this.tmpC);
     const followAlpha = 1 - Math.exp(-dtReal * 9);
     this.controls.target.lerp(target, followAlpha);
     this.controls.minDistance = Math.max(node.visualRadius * 1.25, 0.00018);
@@ -452,7 +464,6 @@ export class SolarSystemScene {
 
   /** Push sun/camera positions (mesh-local) and time into every shader. */
   private updateUniforms(jd: number): void {
-    this.scene.updateMatrixWorld(true);
     const sunWorld = this.tmpA.set(0, 0, 0);
     const simDays = jd - this.ephemeris.meta.generatedAtJd;
 
@@ -488,16 +499,23 @@ export class SolarSystemScene {
 
     for (const node of this.nodes.values()) {
       const label = node.label;
+      // In close-up (a body is focused) only label the focus target and its moons.
+      if (this.focus && node.info.id !== this.focus.id && node.info.parent !== this.focus.id) {
+        label.style.display = 'none';
+        continue;
+      }
       if (node.info.kind === 'moon') {
         const parentNode = node.info.parent ? this.nodes.get(node.info.parent) : undefined;
-        const parentDistance = parentNode ? this.camera.position.distanceTo(parentNode.anchor.position) : Infinity;
+        const parentDistance = parentNode
+          ? this.camera.position.distanceTo(parentNode.anchor.getWorldPosition(this.tmpB))
+          : Infinity;
         const nearParent = parentDistance < Math.max(0.45, (parentNode?.visualRadius ?? 0.01) * 220);
         if (!this.toggles.moons || !nearParent) {
           label.style.display = 'none';
           continue;
         }
       }
-      this.tmpA.copy(node.anchor.position).project(this.camera);
+      node.anchor.getWorldPosition(this.tmpA).project(this.camera);
       const visible = this.tmpA.z > -1 && this.tmpA.z < 1;
       if (!visible) {
         label.style.display = 'none';
@@ -532,17 +550,21 @@ export class SolarSystemScene {
   }
 
   /**
-   * Fly the camera to a body and keep following it. The glide keeps the current azimuth
-   * but settles at a shallow (~15°) angle above the ecliptic, which shows off equatorial
-   * cloud bands and Saturn's rings instead of looking straight down the rotation axis.
+   * Fly the camera to a body and keep following it. The glide settles 40° off the
+   * sub-solar azimuth at a shallow (~15°) angle above the ecliptic: the globe is then
+   * three-quarter lit (never a crescent) and gas bands / Saturn's rings are seen from
+   * the side rather than straight down the rotation axis.
    */
   focusBody(id: string): void {
     const node = this.nodes.get(id);
     if (!node) return;
     const isStar = node.info.kind === 'star';
     const desiredDistance = Math.max(node.visualRadius * (isStar ? 11 : 6.4), 0.0022);
-    const offset = this.tmpA.copy(this.camera.position).sub(node.anchor.position);
-    const azimuth = Math.abs(offset.x) + Math.abs(offset.z) > 1e-9 ? Math.atan2(offset.z, offset.x) : 0.9;
+    const offset = node.anchor.getWorldPosition(this.tmpA);
+    const horizontal = Math.hypot(offset.x, offset.z);
+    // Body → Sun points at the origin; fall back to a fixed azimuth for the Sun itself.
+    const sunAzimuth = horizontal > 1e-9 ? Math.atan2(-offset.z, -offset.x) : 0.9;
+    const azimuth = sunAzimuth + (40 * Math.PI) / 180;
     const elevation = 0.26;
     const desiredDirection = new THREE.Vector3(
       Math.cos(azimuth) * Math.cos(elevation),
@@ -569,7 +591,7 @@ export class SolarSystemScene {
   screenPositionOf(id: string): { x: number; y: number; visible: boolean } | null {
     const node = this.nodes.get(id);
     if (!node) return null;
-    this.tmpA.copy(node.anchor.position).project(this.camera);
+    node.anchor.getWorldPosition(this.tmpA).project(this.camera);
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
     return {
@@ -581,7 +603,9 @@ export class SolarSystemScene {
 
   /** Visit every rendered body with its world position and visual radius. */
   forEachBodyWorld(fn: (id: string, position: THREE.Vector3, visualRadius: number) => void): void {
-    for (const node of this.nodes.values()) fn(node.info.id, node.anchor.position, node.visualRadius);
+    for (const node of this.nodes.values()) {
+      fn(node.info.id, node.anchor.getWorldPosition(new THREE.Vector3()), node.visualRadius);
+    }
   }
 
   getStats(): { fps: number; drawCalls: number; triangles: number; bodies: number } {
@@ -590,6 +614,25 @@ export class SolarSystemScene {
       drawCalls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
       bodies: this.nodes.size,
+    };
+  }
+
+  /** Which bodies ended up with real maps bound — used by the UI and the smoke test. */
+  getTextureInfo(): { loaded: number; expected: number; failed: string[]; mapped: string[]; rings: string[]; sun: boolean } {
+    const mapped: string[] = [];
+    const rings: string[] = [];
+    for (const node of this.nodes.values()) {
+      const uniforms = node.material?.uniforms;
+      if (uniforms && Number(uniforms.uUseAlbedo?.value) > 0.5) mapped.push(node.info.id);
+      if (node.ringMaterial && Number(node.ringMaterial.uniforms.uUseRingMap?.value) > 0.5) rings.push(node.info.id);
+    }
+    return {
+      loaded: this.textures?.loaded ?? 0,
+      expected: this.textures?.expected ?? 0,
+      failed: this.textures?.failed ?? [],
+      mapped,
+      rings,
+      sun: Number(this.sunMaterial.uniforms.uUseMap.value) > 0.5,
     };
   }
 

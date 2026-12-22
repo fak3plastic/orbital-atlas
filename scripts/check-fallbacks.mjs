@@ -72,6 +72,7 @@ async function boot(blockEphemeris) {
       earthSunAu: +atlas.ephemeris.distanceFromSunAu('earth', jd).toFixed(4),
       moonKm: Math.round(atlas.ephemeris.distanceAu('moon', 'earth', jd) * 149597870.7),
       drawCalls: atlas.getStats().drawCalls,
+      maps: atlas.getTextureInfo().mapped.length,
     };
   });
   await page.close();
@@ -97,6 +98,8 @@ const ok =
   keplerRun.moonKm < 407000 &&
   staticRun.drawCalls > 30 &&
   keplerRun.drawCalls > 30 &&
+  staticRun.maps >= 9 &&
+  keplerRun.maps >= 9 &&
   !staticRun.errors.length &&
   !keplerRun.errors.length;
 

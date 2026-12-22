@@ -72,7 +72,9 @@ const report = await page.evaluate(async () => {
     if (!cond) failed.push(name);
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const jdNow = atlas.clock.current.nowMs;
+  /** UTC milliseconds → Julian Date (TDB), the unit the ephemeris expects. */
+  const jdOf = (ms) => (ms + 69184) / 86400000 + 2440587.5;
+  const jdNow = jdOf(atlas.clock.current.nowMs);
 
   // ---------- data pipeline ----------
   out.info.origin = atlas.origin;
@@ -119,7 +121,6 @@ const report = await page.evaluate(async () => {
   // Scene anchors must agree with the ephemeris: planets sit at their heliocentric
   // positions, the Sun is pinned to the origin (its ~0.005 AU barycentric wobble is a
   // frame offset, not an orbital motion).
-  const jd = (atlas.clock.current.nowMs + 69184) / 86400000 + 2440587.5;
   let maxMismatch = 0;
   let worstBody = '';
   let sunAtOrigin = false;
@@ -130,7 +131,7 @@ const report = await page.evaluate(async () => {
       sunAtOrigin = position.length() < 1e-9;
       return;
     }
-    const expected = ephemeris.relativeState(id, jd).pos;
+    const expected = ephemeris.relativeState(id, jdNow).pos;
     const mismatch = Math.hypot(position.x - expected[0], position.y - expected[1], position.z - expected[2]);
     if (mismatch > maxMismatch) {
       maxMismatch = mismatch;
@@ -141,6 +142,23 @@ const report = await page.evaluate(async () => {
   out.info.worstBody = worstBody;
   check('Sun is pinned to the heliocentric origin', sunAtOrigin);
   check('scene anchors match the ephemeris', maxMismatch < 1e-6, `mismatch=${maxMismatch} (${worstBody})`);
+
+  // ---------- surface maps ----------
+  const texInfo = atlas.getTextureInfo();
+  out.info.textures = {
+    loaded: texInfo.loaded,
+    expected: texInfo.expected,
+    mapped: texInfo.mapped,
+    rings: texInfo.rings,
+    sun: texInfo.sun,
+    failed: texInfo.failed,
+  };
+  const requiredMaps = ['mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'moon'];
+  const missingMaps = requiredMaps.filter((id) => !texInfo.mapped.includes(id));
+  check('all 8 planets + Moon render with real surface maps', missingMaps.length === 0, `missing=${missingMaps.join(',')}`);
+  check('every texture in the manifest loaded', texInfo.loaded === texInfo.expected && texInfo.failed.length === 0, `${texInfo.loaded}/${texInfo.expected} ${texInfo.failed.join(',')}`);
+  check('Saturn ring alpha strip and Sun photosphere map are bound', texInfo.rings.includes('saturn') && texInfo.sun === true);
+  check('header reports the surface map count', /surface maps/.test(document.querySelector('[data-testid="map-count"]')?.textContent ?? ''));
 
   return { steps: out.steps, info: out.info, failed };
 });
@@ -222,6 +240,25 @@ const phase2 = await page.evaluate(async () => {
   info.sourceInside = badgeText();
   check('telemetry badge reports Horizons provenance', /Horizons VECTORS/.test(info.sourceInside));
 
+  // Moon focus exercises the nested (parent-relative) anchor world transform.
+  atlas.select('moon');
+  const moonFocused = await waitFor(() => {
+    const moonPos = scene.screenPositionOf('moon');
+    return scene.camera.position.distanceTo(scene.controls.target) < 0.06 && !!moonPos && moonPos.visible;
+  }, 12000);
+  const moonScreen = scene.screenPositionOf('moon');
+  info.moonFocus = {
+    camDistanceAu: +scene.camera.position.distanceTo(scene.controls.target).toFixed(5),
+    screen: moonScreen,
+  };
+  check(
+    'selecting the Moon focuses on the Moon (not the Sun)',
+    moonFocused && Math.abs((moonScreen?.x ?? 0) - 720) < 420 && Math.abs((moonScreen?.y ?? 0) - 450) < 320,
+    JSON.stringify(info.moonFocus)
+  );
+  atlas.select('saturn');
+  await waitFor(() => scene.camera.position.distanceTo(scene.controls.target) < 0.9, 12000);
+
   atlas.setTime(msOfJd(ephemeris.meta.windowEndJd + 20));
   const flipped = await waitFor(() => /Keplerian fallback/.test(badgeText()), 8000);
   info.sourceOutside = badgeText();
@@ -265,6 +302,12 @@ await shoot(
 await shoot('saturn', () => window.__atlas.select('saturn'));
 await shoot('earth', () => window.__atlas.select('earth'));
 await shoot('jupiter', () => window.__atlas.select('jupiter'));
+await shoot('mars', () => window.__atlas.select('mars'), 1900);
+await shoot('venus', () => window.__atlas.select('venus'), 1900);
+await shoot('mercury', () => window.__atlas.select('mercury'), 1900);
+await shoot('neptune', () => window.__atlas.select('neptune'), 1900);
+await shoot('uranus', () => window.__atlas.select('uranus'), 1900);
+await shoot('moon', () => window.__atlas.select('moon'), 1900);
 
 await browser.close();
 await server.close();

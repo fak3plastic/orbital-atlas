@@ -1,0 +1,41 @@
+{
+  "generatedAt": "2026-12-22T20:17:44.168Z",
+  "source": "Solar System Scope textures (CC BY 4.0) — https://www.solarsystemscope.com/textures/",
+  "attribution": "Based on NASA elevation and imagery data. Licensed CC BY 4.0 by Solar System Scope.",
+  "projection": "equirectangular, 2K (2048×1024)",
+  "maps": {
+    "mercury": {
+      "albedo": "textures/mercury.jpg"
+    },
+    "venus": {
+      "albedo": "textures/venus.jpg"
+    },
+    "earth": {
+      "albedo": "textures/earth_day.jpg",
+      "night": "textures/earth_night.jpg",
+      "clouds": "textures/earth_clouds.jpg"
+    },
+    "mars": {
+      "albedo": "textures/mars.jpg"
+    },
+    "jupiter": {
+      "albedo": "textures/jupiter.jpg"
+    },
+    "saturn": {
+      "albedo": "textures/saturn.jpg",
+      "ring": "textures/saturn_ring.png"
+    },
+    "uranus": {
+      "albedo": "textures/uranus.jpg"
+    },
+    "neptune": {
+      "albedo": "textures/neptune.jpg"
+    },
+    "moon": {
+      "albedo": "textures/moon.jpg"
+    },
+    "sun": {
+      "sun": "textures/sun.jpg"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Ephemeris } from '../astro/ephemeris';
 import { SolarSystemScene, type SceneToggles } from '../scene/SolarSystemScene';
+import type { TextureSet } from '../scene/textures';
 import type { MutableClock } from '../hooks/useSimClock';
 
 export interface ViewportStats {
@@ -17,6 +18,7 @@ export interface FocusRequest {
 
 interface ViewportProps {
   ephemeris: Ephemeris;
+  textures: TextureSet | null;
   clockRef: { current: MutableClock };
   toggles: SceneToggles;
   focusRequest: FocusRequest | null;
@@ -30,7 +32,7 @@ interface ViewportProps {
  * for React state changes — toggles, focus requests and selection are pushed into it through
  * effects, so state updates never tear down WebGL resources.
  */
-export function Viewport({ ephemeris, clockRef, toggles, focusRequest, onSelect, onReady, onStats }: ViewportProps) {
+export function Viewport({ ephemeris, textures, clockRef, toggles, focusRequest, onSelect, onReady, onStats }: ViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SolarSystemScene | null>(null);
   const onSelectRef = useRef(onSelect);
@@ -46,6 +48,7 @@ export function Viewport({ ephemeris, clockRef, toggles, focusRequest, onSelect,
     const scene = new SolarSystemScene({
       container,
       ephemeris,
+      textures,
       clock: clockRef.current,
       onSelect: (id) => onSelectRef.current(id),
     });
@@ -55,9 +58,9 @@ export function Viewport({ ephemeris, clockRef, toggles, focusRequest, onSelect,
       scene.dispose();
       sceneRef.current = null;
     };
-    // The scene is rebuilt only when a new ephemeris arrives; callbacks are read via refs.
+    // The scene is rebuilt only when a new ephemeris/texture set arrives; callbacks are read via refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ephemeris]);
+  }, [ephemeris, textures]);
 
   useEffect(() => {
     sceneRef.current?.setToggles(toggles);
