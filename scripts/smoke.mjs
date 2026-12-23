@@ -280,6 +280,122 @@ const report = await page.evaluate(async () => {
     Math.abs(wrap(decMidnight - 180)) < 2.5,
     `subsolar lon ${decMidnight.toFixed(2)}°`
   );
+
+  // ---------- BUG 3: the Moon orbits Earth ----------
+  const readWorld = () => {
+    const p = {};
+    scene.forEachBodyWorld((id, v) => {
+      p[id] = [v.x, v.y, v.z];
+    });
+    return p;
+  };
+  const relOf = (p, child, parent) => [
+    p[child][0] - p[parent][0],
+    p[child][1] - p[parent][1],
+    p[child][2] - p[parent][2],
+  ];
+  const moonIds = Object.entries(atlas.bundle.bodies)
+    .filter(([, b]) => b.kind === 'moon')
+    .map(([id]) => id);
+
+  // Sample one sidereal month (27.32 d) in 24 steps, waiting for each rendered frame to
+  // match the ephemeris direction for that instant.
+  const monthStart = Date.parse('2026-12-22T00:00:00Z');
+  const monthMs = 27.32166 * 86400000;
+  const steps = 24;
+  const samples = [];
+  let worstMoonDirection = 0;
+  for (let i = 0; i <= steps; i++) {
+    const ms = monthStart + (i * monthMs) / steps;
+    atlas.setTime(ms);
+    const jd = jdOf(ms);
+    const expected = {};
+    for (const id of moonIds) {
+      const info = ephemeris.body(id);
+      const rel = ephemeris.relativeState(id, jd).pos;
+      expected[id] = [rel[0], rel[2], -rel[1]]; // ecliptic → scene
+    }
+    await waitFor(() => {
+      const p = readWorld();
+      return moonIds.every((id) => {
+        const info = ephemeris.body(id);
+        const v = relOf(p, id, info.parent);
+        const e = expected[id];
+        const vLen = Math.hypot(...v);
+        const eLen = Math.hypot(...e);
+        return (v[0] * e[0] + v[1] * e[1] + v[2] * e[2]) / (vLen * eLen) > 0.99999;
+      });
+    }, 8000);
+    const p = readWorld();
+    for (const id of moonIds) {
+      const info = ephemeris.body(id);
+      const v = relOf(p, id, info.parent);
+      const e = expected[id];
+      const vLen = Math.hypot(...v);
+      const eLen = Math.hypot(...e);
+      const dot = (v[0] * e[0] + v[1] * e[1] + v[2] * e[2]) / (vLen * eLen);
+      worstMoonDirection = Math.max(worstMoonDirection, 1 - dot);
+    }
+    samples.push({ moon: relOf(p, 'moon', 'earth'), io: relOf(p, 'io', 'jupiter') });
+  }
+  const radii = samples.map((s) => Math.hypot(...s.moon));
+  const maxSinLat = Math.max(...samples.map((s) => Math.abs(s.moon[1]) / Math.hypot(...s.moon)));
+  let swept = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1].moon;
+    const b = samples[i].moon;
+    const cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    swept += Math.atan2(Math.hypot(...cross) * Math.sign(cross[1]), dot);
+  }
+  const sweepDeg = (swept * 180) / Math.PI;
+  const ioRadii = samples.map((s) => Math.hypot(...s.io));
+  out.info.moonOrbit = {
+    radiusAu: [+Math.min(...radii).toFixed(5), +Math.max(...radii).toFixed(5)],
+    sweepDegPerSiderealMonth: +sweepDeg.toFixed(1),
+    maxSinLatitude: +maxSinLat.toFixed(4),
+    inclinationDeg: +((Math.asin(maxSinLat) * 180) / Math.PI).toFixed(2),
+    ioJupiterRadiusAu: [+Math.min(...ioRadii).toFixed(5), +Math.max(...ioRadii).toFixed(5)],
+    worstMoonDirectionError: worstMoonDirection,
+  };
+  check(
+    'Moon orbits Earth at ~4 Earth radii in the scene (0.03–0.05 AU)',
+    Math.min(...radii) > 0.03 && Math.max(...radii) < 0.05,
+    `radius ${Math.min(...radii).toFixed(4)}–${Math.max(...radii).toFixed(4)} AU`
+  );
+  check(
+    'Moon orbit is closed: one sidereal month sweeps ~360°',
+    Math.abs(sweepDeg - 360) < 8,
+    `swept ${sweepDeg.toFixed(1)}° in 27.32 d`
+  );
+  check(
+    'Moon orbit is inclined ~5.1° to the ecliptic',
+    Math.abs((Math.asin(maxSinLat) * 180) / Math.PI - 5.1) < 0.6,
+    `max |y|/r = ${maxSinLat.toFixed(4)} (${((Math.asin(maxSinLat) * 180) / Math.PI).toFixed(2)}°)`
+  );
+  check(
+    'every moon sits on its parent-relative ephemeris vector',
+    worstMoonDirection < 1e-4,
+    `worst 1-dot = ${worstMoonDirection.toExponential(2)}`
+  );
+  check(
+    'Io orbits Jupiter (not the Sun) at its compressed orbit radius',
+    Math.min(...ioRadii) > 0.25 && Math.max(...ioRadii) < 0.33,
+    `radius ${Math.min(...ioRadii).toFixed(4)}–${Math.max(...ioRadii).toFixed(4)} AU`
+  );
+
+  // The Moon is lit by the Sun: the shader's sun direction (mesh-local uniform rotated back
+  // to world) must equal the true world direction from the Moon to the origin.
+  const moonMesh = scene.scene.getObjectByName('moon');
+  const moonQuat = moonMesh.getWorldQuaternion(moonMesh.quaternion.clone());
+  const sunLocal = moonMesh.material.uniforms.uSunPosLocal.value.clone().normalize();
+  const sunWorld = sunLocal.applyQuaternion(moonQuat);
+  const moonWorld = readWorld().moon;
+  const trueToSun = sunWorld.clone().set(-moonWorld[0], -moonWorld[1], -moonWorld[2]).normalize();
+  const lightDot = sunWorld.dot(trueToSun);
+  out.info.moonLightDot = +lightDot.toFixed(6);
+  check('Moon is lit from the true direction of the Sun (phase follows position)', lightDot > 0.999999, `dot=${lightDot}`);
+
   atlas.clock.current.playing = savedPlaying;
   atlas.setTime(savedMs);
   atlas.overview();

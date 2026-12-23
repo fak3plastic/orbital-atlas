@@ -56,9 +56,9 @@ Other scripts:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | 53 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest, orientation + UTC illumination |
+| `npm test` | 54 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest, orientation + UTC illumination, lunar orbit |
 | `npm run validate:ephemeris` | Queries Horizons again and reports the interpolation / fallback error in km for every body |
-| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 38 checks + screenshots |
+| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 44 checks + screenshots |
 | `npm run check:fallbacks` | Browser check of the static-snapshot and Kepler-only fallback paths |
 | `npm run typecheck` | `tsc -b` over app + node configs |
 
@@ -253,11 +253,15 @@ Positions are **true to the ephemeris** (1 scene unit = 1 AU). Sizes are exagger
 planets use a uniform 240× radius factor (planet-to-planet ratios stay real), the Sun has a fixed 0.12 AU
 visual radius, and moon systems are compressed — each moon's radius follows the real moon/planet ratio
 (clamped to 3–28 % of the parent) and its orbit radius is log-mapped into 2.6–5.4 parent radii, so
-Saturn's inner moons clear the A ring. Lunar distances, rotation periods and axial tilts use real values.
+Saturn's inner moons clear the A ring. Moon anchors are children of their parent's anchor, so a moon's
+local position is only its scaled, parent-relative ephemeris vector (Earth's Moon therefore traces a
+closed 27.32-day orbit at ~4 Earth radii, inclined 5.1° to the ecliptic, and is lit by the Sun from the
+true direction — its phase follows where it is in that orbit). Lunar distances, rotation periods and
+axial tilts use real values.
 
 ## Testing
 
-* **Unit tests** (`src/astro/*.test.ts`, 38 tests): JD round-trips to 0.1 ms, Kepler residual < 1e-10 for
+* **Unit tests** (`src/astro/*.test.ts`, 54 tests): JD round-trips to 0.1 ms, Kepler residual < 1e-10 for
   e ≤ 0.99, vis-viva energy conservation, apsidal-precession tracking, Hermite exactness on cubics and
   tangents at nodes, and ephemeris sanity against the real bundle (Earth 0.98–1.02 AU, Moon 356–407 k km,
   speeds, ordering, smooth Horizons→Kepler hand-over, moon composition, closed orbit ellipses, Kepler-only
@@ -266,7 +270,7 @@ Saturn's inner moons clear the A ring. Lunar distances, rotation periods and axi
   planets + Moon have an albedo map, Earth has night + clouds, Saturn has the ring strip, and every entry
   is a real JPEG/PNG file of the expected size in `public/textures/`.
 * **Validator** (`scripts/validate-ephemeris.mjs`): live Horizons ground truth in km (table above).
-* **Smoke test** (`scripts/smoke.mjs`, 38 checks): boots Vite + the API middleware in headless
+* **Smoke test** (`scripts/smoke.mjs`, 44 checks): boots Vite + the API middleware in headless
   Edge/Chrome, reads pixels back from the framebuffer, verifies every manifest texture loaded and that all
   8 planets + Moon have a surface map bound, checks provenance badges, scrubber (slider + buttons), layer
   toggles, planet and moon camera focus, pause behaviour, and writes `scripts/smoke-*.png`.

@@ -185,6 +185,42 @@ describe('ephemeris bundle', () => {
     }
   });
 
+  it('orbits the Moon around Earth: 27.3-day sidereal period, ~5.1° inclination, 357–407k km', () => {
+    const start = epochJd - 10;
+    const span = 27.32166; // sidereal month
+    const steps = 48;
+    let prev: [number, number, number] | null = null;
+    let swept = 0;
+    let maxSinLat = 0;
+    let rMin = Infinity;
+    let rMax = 0;
+
+    for (let i = 0; i <= steps; i++) {
+      const jd = start + (i * span) / steps;
+      const r = ephem.relativeState('moon', jd).pos; // Earth-centred, ecliptic frame
+      const dist = Math.hypot(r[0], r[1], r[2]);
+      rMin = Math.min(rMin, dist);
+      rMax = Math.max(rMax, dist);
+      maxSinLat = Math.max(maxSinLat, Math.abs(r[2]) / dist);
+      if (prev) {
+        const cross = [
+          prev[1] * r[2] - prev[2] * r[1],
+          prev[2] * r[0] - prev[0] * r[2],
+          prev[0] * r[1] - prev[1] * r[0],
+        ];
+        const dot = prev[0] * r[0] + prev[1] * r[1] + prev[2] * r[2];
+        swept += Math.atan2(Math.hypot(cross[0], cross[1], cross[2]) * Math.sign(cross[2]), dot);
+      }
+      prev = [r[0], r[1], r[2]];
+    }
+
+    const sweepDeg = (swept * 180) / Math.PI;
+    expect(Math.abs(sweepDeg - 360), `swept ${sweepDeg.toFixed(1)}° in one sidereal month`).toBeLessThan(8);
+    expect((Math.asin(maxSinLat) * 180) / Math.PI).toBeCloseTo(5.1, 0);
+    expect(rMin * AU_KM).toBeGreaterThan(356000);
+    expect(rMax * AU_KM).toBeLessThan(407500);
+  });
+
   it('summarises coverage for the current epoch', () => {
     const summary = ephem.coverageSummary(epochJd);
     expect(summary.total).toBe(BODY_LIST.length);

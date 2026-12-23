@@ -453,11 +453,11 @@ export class SolarSystemScene {
       if (info.kind === 'star') {
         node.anchor.position.set(0, 0, 0);
       } else if (info.kind === 'moon' && info.parent) {
-        const parent = this.nodes.get(info.parent)!;
+        // Moon anchors are children of their parent's anchor, so the local position is just
+        // the parent-relative offset (in scene coordinates) times the orbit scale. Adding
+        // the parent's own position here would double-transform the moon away from its orbit.
         const state = this.ephemeris.relativeState(info.id, jd);
-        node.anchor.position
-          .copy(parent.anchor.position)
-          .addScaledVector(this.scenePosition(this.tmpA, state.pos), node.orbitScale);
+        this.scenePosition(node.anchor.position, state.pos, node.orbitScale);
       } else {
         const state = this.ephemeris.relativeState(info.id, jd);
         this.scenePosition(node.anchor.position, state.pos);
