@@ -436,6 +436,50 @@ const report = await page.evaluate(async () => {
   check('real-time rendering stays within the 30 fps cap', realtimeFps <= 30.5, `${realtimeFps.toFixed(2)} fps`);
   check('1 year/s rendering stays within the 30 fps cap', fastFps <= 30.5, `${fastFps.toFixed(2)} fps`);
 
+  // ---------- renderer idles while the simulation is paused ----------
+  const frameDelta = async (ms) => {
+    const before = scene.getStats().framesRendered;
+    await sleep(ms);
+    return scene.getStats().framesRendered - before;
+  };
+  atlas.overview();
+  await sleep(900);
+  atlas.clock.current.playing = false;
+  await sleep(900); // let the settle frame(s) finish
+  const pausedIdleFrames = await frameDelta(1500);
+  // a layer toggle must still redraw the scene while paused (invalidate path)
+  const beforeToggle = scene.getStats().framesRendered;
+  document.querySelector('[data-testid="toggle-grid"]').click();
+  await sleep(700);
+  const toggleFrames = scene.getStats().framesRendered - beforeToggle;
+  document.querySelector('[data-testid="toggle-grid"]').click();
+  await sleep(500);
+  const idleAfterToggle = await frameDelta(900);
+  // camera interaction wakes the renderer while paused
+  atlas.select('mars');
+  await sleep(400);
+  const wakeFrames = await frameDelta(1100);
+  // resuming playback resumes rendering
+  atlas.overview();
+  await sleep(1200);
+  atlas.clock.current.playing = true;
+  const resumedFrames = await frameDelta(1200);
+  atlas.setTime(savedMs);
+  atlas.overview();
+  await sleep(300);
+  out.info.pausedRendering = {
+    idleFramesIn1500ms: pausedIdleFrames,
+    toggleFrames,
+    idleAfterToggle,
+    wakeFrames,
+    resumedFrames,
+  };
+  check('paused + idle renderer draws no frames', pausedIdleFrames === 0, `frames=${pausedIdleFrames}`);
+  check('layer toggle redraws while paused', toggleFrames > 0, `frames=${toggleFrames}`);
+  check('renderer idles again after the toggle', idleAfterToggle <= 1, `frames=${idleAfterToggle}`);
+  check('camera focus wakes the renderer while paused', wakeFrames > 0, `frames=${wakeFrames}`);
+  check('rendering resumes when playback resumes', resumedFrames > 0, `frames=${resumedFrames}`);
+
   // ---------- surface maps ----------
   const texInfo = atlas.getTextureInfo();
   out.info.textures = {

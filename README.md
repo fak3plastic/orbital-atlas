@@ -26,7 +26,7 @@ synced window.
 | **Saturn's rings** | Separate shader: **alpha transparency** driven by the real radial optical-depth strip (C/B/A rings, Cassini + Encke gaps), forward scattering, planet shadow on the ring and ring shadow projected onto the planet |
 | **Scene layers** | Ecliptic grid (AU rings + 30° spokes + ticks), Keplerian orbit paths, fading motion trails sampled from the ephemeris, DOM labels, moon systems — all toggleable |
 | **Time control** | Date/time scrubber (1-minute resolution) with play/pause, speed presets from real time to 1 yr/s, date picker, ±1 day, "Now", and a coverage band showing where Horizons interpolation applies |
-| **Frame pacing** | Renderer capped at **30 fps for every simulation speed** (real time through 1 year/s) |
+| **Frame pacing** | Renderer capped at **30 fps for every simulation speed** (real time through 1 year/s) and **idles completely while paused** (render-on-demand: 0 frames/s when nothing changes) |
 | **Telemetry** | Distance from Sun/Earth, light time, orbital speed, ecliptic longitude/latitude, mean elements, rotation, provenance badge, map credit |
 
 ## Quick start
@@ -59,7 +59,7 @@ Other scripts:
 | --- | --- |
 | `npm test` | 59 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest, orientation + UTC illumination, lunar orbit, frame pacing |
 | `npm run validate:ephemeris` | Queries Horizons again and reports the interpolation / fallback error in km for every body |
-| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 47 checks + screenshots |
+| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 52 checks + screenshots |
 | `npm run check:fallbacks` | Browser check of the static-snapshot and Kepler-only fallback paths |
 | `npm run typecheck` | `tsc -b` over app + node configs |
 
@@ -258,6 +258,20 @@ so time advances at the selected rate regardless of the render cadence. `getStat
 and `framesRendered`; unit tests simulate 60 Hz and 120 Hz loops (90 renders in 3 s, i.e. every second /
 fourth tick).
 
+**Render on demand.** The loop only submits a frame when something actually changed:
+
+* the simulated instant moved (`jd !== lastJd`) — the only path that also recomputes body positions and
+  re-samples the motion trails,
+* the camera or its target moved (OrbitControls input/damping, focus glide) — checked against a snapshot
+  with an epsilon relative to the camera distance so the exponential focus follow settles to a stop,
+* `invalidate()` was called (layer toggles, resize, focus/reset view),
+* a focus glide is still running.
+
+While the simulation is **paused and the user is idle the renderer draws nothing at all** (0 frames/s, GPU
+idle; the canvas keeps its last frame), and the clock hook no longer republishes state when nothing changed,
+so the React tree stops re-rendering too. Smoke checks measure 0 frames in a 1.5 s paused window, a redraw
+on layer toggle, a wake-up on camera focus, and resumption on play.
+
 ### Scale
 
 Positions are **true to the ephemeris** (1 scene unit = 1 AU). Sizes are exaggerated so bodies are visible:
@@ -281,7 +295,7 @@ axial tilts use real values.
   planets + Moon have an albedo map, Earth has night + clouds, Saturn has the ring strip, and every entry
   is a real JPEG/PNG file of the expected size in `public/textures/`.
 * **Validator** (`scripts/validate-ephemeris.mjs`): live Horizons ground truth in km (table above).
-* **Smoke test** (`scripts/smoke.mjs`, 47 checks): boots Vite + the API middleware in headless
+* **Smoke test** (`scripts/smoke.mjs`, 52 checks): boots Vite + the API middleware in headless
   Edge/Chrome, reads pixels back from the framebuffer, verifies every manifest texture loaded and that all
   8 planets + Moon have a surface map bound, checks provenance badges, scrubber (slider + buttons), layer
   toggles, planet and moon camera focus, pause behaviour, and writes `scripts/smoke-*.png`.

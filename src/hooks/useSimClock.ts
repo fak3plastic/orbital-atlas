@@ -53,6 +53,9 @@ export function useSimClock(initialMs: number, initialRate = 1 / 86_400): SimClo
     let raf = 0;
     let lastReal = performance.now();
     let lastUi = 0;
+    // Mirror to React only when a value actually changed, so a paused clock stops
+    // re-rendering the UI (it would otherwise publish a fresh state object 11 times a second).
+    let published: SimClockState = { nowMs: ref.current.nowMs, playing: ref.current.playing, rateDaysPerSecond: ref.current.rateDaysPerSecond };
 
     const loop = (t: number) => {
       raf = requestAnimationFrame(loop);
@@ -62,7 +65,19 @@ export function useSimClock(initialMs: number, initialRate = 1 / 86_400): SimClo
       if (clock.playing) clock.nowMs += dtReal * clock.rateDaysPerSecond * MS_PER_DAY;
       if (t - lastUi > 90) {
         lastUi = t;
-        setState({ nowMs: clock.nowMs, playing: clock.playing, rateDaysPerSecond: clock.rateDaysPerSecond });
+        const next: SimClockState = {
+          nowMs: clock.nowMs,
+          playing: clock.playing,
+          rateDaysPerSecond: clock.rateDaysPerSecond,
+        };
+        const changed =
+          Math.abs(next.nowMs - published.nowMs) > 1e-6 ||
+          next.playing !== published.playing ||
+          next.rateDaysPerSecond !== published.rateDaysPerSecond;
+        if (changed) {
+          published = next;
+          setState(next);
+        }
       }
     };
     raf = requestAnimationFrame(loop);

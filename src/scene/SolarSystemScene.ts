@@ -31,8 +31,8 @@ export interface SceneToggles {
 export interface SolarSystemSceneOptions {
   container: HTMLElement;
   ephemeris: Ephemeris;
-  /** Mutable clock read every frame (`{ nowMs }` is updated by the React loop). */
-  clock: { nowMs: number };
+  /** Mutable clock read every frame (`{ nowMs, playing }` is updated by the React loop). */
+  clock: { nowMs: number; playing?: boolean };
   /** Preloaded planetary surface maps (bodies without a map fall back to the procedural shader). */
   textures?: TextureSet | null;
   onSelect?: (id: string | null) => void;
@@ -117,7 +117,7 @@ export class SolarSystemScene {
   readonly ephemeris: Ephemeris;
 
   private readonly container: HTMLElement;
-  private readonly clock: { nowMs: number };
+  private readonly clock: { nowMs: number; playing?: boolean };
   private readonly textures: TextureSet | null;
   private readonly onSelect?: (id: string | null) => void;
   private readonly scales: SceneScales;
@@ -137,11 +137,19 @@ export class SolarSystemScene {
   private readonly tmpC = new THREE.Vector3();
 
   private toggles: SceneToggles = { grid: true, orbitPaths: true, trails: true, labels: true, moons: true };
+  /** Active focus follow; `until` is a wall-clock deadline (seconds) for the camera glide. */
   private focus: { id: string; until: number; desiredDistance: number; desiredDirection: THREE.Vector3 } | null = null;
   private elapsed = 0;
   private lastFrame = performance.now();
   /** Timestamp of the last rendered frame (frame-rate cap). */
   private lastRenderAt = Number.NEGATIVE_INFINITY;
+  /** Simulation instant (Julian Date) processed by the last update. */
+  private lastJd = Number.NaN;
+  /** Set when something other than time or the camera changes; cleared on the next render. */
+  private needsRender = true;
+  private readonly lastCameraPosition = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private readonly lastCameraQuaternion = new THREE.Quaternion(0, 0, 0, 0);
+  private readonly lastTarget = new THREE.Vector3(Infinity, Infinity, Infinity);
   private raf = 0;
   private frameCount = 0;
   private totalFrames = 0;
@@ -412,28 +420,57 @@ export class SolarSystemScene {
     return this.scenePosition(target, state.pos);
   }
 
+  /**
+   * Render-on-demand loop.
+   *
+   * Ticks are gated to MAX_FPS and the scene is only redrawn when something actually
+   * changed: a new simulation instant, a camera/view change (OrbitControls input, damping,
+   * focus glide), or an explicit {@link invalidate}. While the simulation is paused and the
+   * user is idle, the loop does no GPU work at all — the canvas keeps its last frame.
+   */
   private loop = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
 
     const now = performance.now();
-    // Frame-rate cap: render at most MAX_FPS (30) whatever the simulation speed. Ticks that
-    // arrive early are skipped; `lastFrame`/`elapsed` advance from the last *rendered*
-    // frame so camera easing and animations stay time-based.
+    // FPS bookkeeping runs on wall-clock windows, independent of whether a frame is drawn.
+    if (now - this.fpsClock > 500) {
+      this.fps = (this.frameCount * 1000) / (now - this.fpsClock);
+      this.frameCount = 0;
+      this.fpsClock = now;
+    }
+
+    // Frame-rate cap: render at most MAX_FPS (30) whatever the simulation speed.
     if (!shouldRenderFrame(now, this.lastRenderAt, MAX_FPS)) return;
-    this.lastRenderAt = now;
 
     const dtReal = Math.min(0.1, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
-    this.elapsed += dtReal;
 
+    const playing = this.clock.playing !== false;
     const jd = julianDateTdb(this.clock.nowMs);
-    this.updateBodies(jd);
-    // Refresh world matrices before anything reads a body's world position (moons are nested).
-    this.scene.updateMatrixWorld(true);
-    this.updateTrails(jd);
+    const timeChanged = jd !== this.lastJd;
+    // The Sun's granulation runs on wall-clock time, but only while the simulation plays.
+    if (playing) this.elapsed += dtReal;
+
+    // Expensive per-instant work only when the simulated instant actually moved.
+    if (timeChanged) {
+      this.updateBodies(jd);
+      // Refresh world matrices before anything reads a body's world position (moons are nested).
+      this.scene.updateMatrixWorld(true);
+      this.updateTrails(jd);
+      this.lastJd = jd;
+    }
+
+    // Camera input and damping must be processed every tick so interaction works while idle.
     this.updateFocus(dtReal);
     this.controls.update();
+    const viewChanged = this.viewChanged();
+    const gliding = this.focus !== null && performance.now() / 1000 < this.focus.until;
+
+    if (!timeChanged && !viewChanged && !gliding && !this.needsRender) return;
+    this.needsRender = false;
+    this.lastRenderAt = now;
+
     this.updateCameraClipping();
     // Keep the star sphere just inside the far plane: farther than every visible body, and
     // never clipped, so the depth test lets bodies occlude it.
@@ -444,12 +481,35 @@ export class SolarSystemScene {
 
     this.frameCount++;
     this.totalFrames++;
-    if (now - this.fpsClock > 500) {
-      this.fps = (this.frameCount * 1000) / (now - this.fpsClock);
-      this.frameCount = 0;
-      this.fpsClock = now;
-    }
   };
+
+  /** Request a redraw on the next tick (for changes that move neither the camera nor the clock). */
+  invalidate(): void {
+    this.needsRender = true;
+  }
+
+  /**
+   * Has the camera (or its target) moved since the last rendered frame? Uses an epsilon
+   * relative to the camera distance so the exponentially decaying focus follow settles to
+   * a stop instead of rendering sub-pixel steps forever.
+   */
+  private viewChanged(): boolean {
+    const position = this.camera.position;
+    const quaternion = this.camera.quaternion;
+    const target = this.controls.target;
+    const scale = Math.max(1e-4, position.distanceTo(target));
+    const eps2 = (scale * 1e-5) ** 2;
+    const moved =
+      position.distanceToSquared(this.lastCameraPosition) > eps2 ||
+      target.distanceToSquared(this.lastTarget) > eps2 ||
+      1 - Math.abs(quaternion.dot(this.lastCameraQuaternion)) > 1e-12;
+    if (moved) {
+      this.lastCameraPosition.copy(position);
+      this.lastCameraQuaternion.copy(quaternion);
+      this.lastTarget.copy(target);
+    }
+    return moved;
+  }
 
   /** Ecliptic position (AU) → scene coordinates: XZ is the ecliptic plane, +Y is ecliptic north. */
   private scenePosition(target: THREE.Vector3, pos: readonly number[], scale = 1): THREE.Vector3 {
@@ -522,7 +582,7 @@ export class SolarSystemScene {
     this.controls.target.lerp(target, followAlpha);
     this.controls.minDistance = Math.max(node.visualRadius * 1.25, 0.00018);
 
-    if (this.elapsed < this.focus.until) {
+    if (performance.now() / 1000 < this.focus.until) {
       const desired = this.tmpB.copy(target).addScaledVector(this.focus.desiredDirection, this.focus.desiredDistance);
       this.camera.position.lerp(desired, 1 - Math.exp(-dtReal * 4.2));
     }
@@ -622,6 +682,7 @@ export class SolarSystemScene {
       if (node.orbitLine) node.orbitLine.visible = this.toggles.orbitPaths && (!isMoon || this.toggles.moons);
       if (node.trail) node.trail.line.visible = this.toggles.trails && (!isMoon || this.toggles.moons);
     }
+    this.invalidate();
   }
 
   getToggles(): SceneToggles {
@@ -650,13 +711,15 @@ export class SolarSystemScene {
       Math.sin(elevation),
       Math.sin(azimuth) * Math.cos(elevation)
     );
-    this.focus = { id, until: this.elapsed + 1.7, desiredDistance, desiredDirection };
+    this.focus = { id, until: performance.now() / 1000 + 1.7, desiredDistance, desiredDirection };
     this.controls.minDistance = Math.max(node.visualRadius * 1.25, 0.00018);
+    this.invalidate();
   }
 
   clearFocus(): void {
     this.focus = null;
     this.controls.minDistance = 0.0004;
+    this.invalidate();
   }
 
   /** Reset the view to the full system. */
@@ -664,6 +727,7 @@ export class SolarSystemScene {
     this.clearFocus();
     this.controls.target.set(0, 0, 0);
     this.camera.position.copy(INITIAL_CAMERA_POSITION);
+    this.invalidate();
   }
 
   /** Screen position of a body in CSS pixels (used by the smoke test). */
@@ -783,6 +847,7 @@ export class SolarSystemScene {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.invalidate();
   }
 
   dispose(): void {
