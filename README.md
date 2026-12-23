@@ -280,4 +280,16 @@ Surface maps: [Solar System Scope](https://www.solarsystemscope.com/textures/) t
 day/night/clouds, Mars, Jupiter, Saturn + ring alpha, Uranus, Neptune, Moon, Sun). The map credit is shown
 in the telemetry card and in the header status strip.
 
+## License
+
+The source code in this repository is released under the **MIT License** — see [LICENSE](LICENSE).
+
+Two bundled data sets keep their own upstream terms and are **not** covered by the MIT grant:
+
+* `public/textures/` — surface maps from [Solar System Scope](https://www.solarsystemscope.com/textures/),
+  licensed **CC BY 4.0** (attribution required; credit is shown in the app header and telemetry card).
+* `public/data/ephemeris.json`, `src/data/elements-fallback.json` — derived from NASA/JPL Horizons
+  (DE441) data, which is in the public domain.
+
+
 

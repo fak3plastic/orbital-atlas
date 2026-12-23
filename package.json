@@ -2,6 +2,7 @@
   "name": "orbital-atlas",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Orbital Atlas — a real-time 3D solar system with NASA JPL Horizons ephemerides, PBR planetary shaders, Saturn ring transparency, ecliptic grid, orbit trails and a date/time scrubber.",
   "engines": {
