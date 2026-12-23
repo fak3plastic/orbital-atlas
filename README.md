@@ -56,9 +56,9 @@ Other scripts:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | 42 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest |
+| `npm test` | 53 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest, orientation + UTC illumination |
 | `npm run validate:ephemeris` | Queries Horizons again and reports the interpolation / fallback error in km for every body |
-| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 28 checks + screenshots |
+| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 38 checks + screenshots |
 | `npm run check:fallbacks` | Browser check of the static-snapshot and Kepler-only fallback paths |
 | `npm run typecheck` | `tsc -b` over app + node configs |
 
@@ -164,6 +164,16 @@ them to scene directions so each body's tilt group is oriented to its real spin 
 ecliptic north leaning toward ecliptic longitude 90°, Jupiter 2.1°, Saturn 28.0°, Uranus 82.3°).
 Tidally locked moons inherit their parent's pole and rotation sense.
 
+**Time-correct rotation (day/night terminator).** A sidereal spin with an arbitrary zero point would
+leave the surface map at a random longitude, so the lit hemisphere would not match the clock. The catalog
+also stores the IAU prime-meridian model `W(t) = w₀ + rate·(jd − J2000)`, and each mesh's spin is solved
+from the WGCCRE body-fixed frame (`m = R3(90°+α₀)·R1(90°−δ₀)·R3(W)·x̂`) so the longitude-0 meridian of
+the 2K map points at its true inertial direction. With the Sun at the origin, the terminator then falls
+where it really is: at 12:00 UTC the subsolar longitude is ~0° (Greenwich, ± the equation of time) and
+moves 15° per hour — verified by `src/astro/illumination.test.ts` and the smoke test.
+The starfield is depth-tested with its sphere kept just inside the far plane, so bodies occlude stars
+rather than stars drawing over them.
+
 **Fallback ladder.** `loadEphemeris()` tries `GET /api/ephemeris` (backend cache, 4 s timeout), then
 `data/ephemeris.json` (static snapshot bundled by Vite), then `src/data/elements-fallback.json`
 (Kepler-only, no network at all — every body propagated from Horizons elements).
@@ -256,7 +266,7 @@ Saturn's inner moons clear the A ring. Lunar distances, rotation periods and axi
   planets + Moon have an albedo map, Earth has night + clouds, Saturn has the ring strip, and every entry
   is a real JPEG/PNG file of the expected size in `public/textures/`.
 * **Validator** (`scripts/validate-ephemeris.mjs`): live Horizons ground truth in km (table above).
-* **Smoke test** (`scripts/smoke.mjs`, 28 checks): boots Vite + the API middleware in headless
+* **Smoke test** (`scripts/smoke.mjs`, 38 checks): boots Vite + the API middleware in headless
   Edge/Chrome, reads pixels back from the framebuffer, verifies every manifest texture loaded and that all
   8 planets + Moon have a surface map bound, checks provenance badges, scrubber (slider + buttons), layer
   toggles, planet and moon camera focus, pause behaviour, and writes `scripts/smoke-*.png`.

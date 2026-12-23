@@ -23,6 +23,8 @@ export interface BodyInfo {
   description: string;
   /** IAU north-pole direction (ICRF right ascension / declination, J2000, degrees). */
   pole?: { ra: number; dec: number };
+  /** IAU prime-meridian model: W(t) = w0 + rate · (jd − J2000), degrees east of the node. */
+  w?: { w0: number; rate: number };
 }
 
 export const AU_KM = 149_597_870.7;

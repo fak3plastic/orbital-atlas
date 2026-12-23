@@ -33,11 +33,18 @@ export function createSunGlow(scale: number): THREE.Sprite {
   return sprite;
 }
 
+/** Base radius of the star sphere in camera-local units (the scene rescales it to track the far plane). */
+export const STARFIELD_BASE_RADIUS = 50;
+
 /**
  * Background starfield: points on a sphere attached to the camera so they never parallax.
  * A third of the stars are concentrated along a tilted great circle to suggest the Milky Way.
+ *
+ * The points are depth-tested (but write no depth) so any body drawn in front of them
+ * occludes them; the scene keeps the sphere just inside the far plane, which makes it
+ * farther away than everything else that is visible.
  */
-export function createStarfield(count = 4200, radius = 50): THREE.Points {
+export function createStarfield(count = 4200, radius = STARFIELD_BASE_RADIUS): THREE.Points {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
   const color = new THREE.Color();
@@ -86,7 +93,7 @@ export function createStarfield(count = 4200, radius = 50): THREE.Points {
     vertexColors: true,
     transparent: true,
     opacity: 0.95,
-    depthTest: false,
+    depthTest: true,
     depthWrite: false,
   });
   const points = new THREE.Points(geometry, material);

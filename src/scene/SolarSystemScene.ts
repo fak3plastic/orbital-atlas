@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { BODIES, BODY_LIST, type BodyInfo } from '../astro/catalog';
 import type { Ephemeris } from '../astro/ephemeris';
-import { eclipticToScene, poleDirectionScene } from '../astro/orientation';
+import { eclipticToScene, meridianSpin, poleDirectionScene, primeMeridianScene } from '../astro/orientation';
 import { julianDateTdb } from '../astro/time';
 import {
   createGridMaterial,
@@ -10,6 +10,7 @@ import {
   createStarfield,
   createSunGlow,
   createTrailMaterial,
+  STARFIELD_BASE_RADIUS,
 } from './materials/helpers';
 import { createPlanetMaterial, type PlanetLook } from './materials/planetMaterial';
 import { createRingGeometry, createRingMaterial } from './materials/ringMaterial';
@@ -62,6 +63,11 @@ interface BodyNode {
   trailSamples: number;
   /** Signed sidereal rotation period (hours) used for the spin — moons follow the parent's sense. */
   spinHours: number;
+  /** Tilt-frame local X / Z axes expressed in the scene frame (for the meridian phase). */
+  tiltX: [number, number, number];
+  tiltZ: [number, number, number];
+  /** True when the body has an IAU pole + prime-meridian model (Sun, planets, Pluto). */
+  usesMeridian: boolean;
 }
 
 const GRID_RADII = [1, 2, 5, 10, 20, 30, 40, 50];
@@ -121,6 +127,7 @@ export class SolarSystemScene {
   private readonly orbitRoot: THREE.Group;
   private readonly trailRoot: THREE.Group;
   private readonly sunMaterial: THREE.ShaderMaterial;
+  private readonly starfield: THREE.Points;
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private readonly resizeObserver: ResizeObserver;
@@ -164,7 +171,8 @@ export class SolarSystemScene {
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.002, 400);
     this.camera.position.copy(INITIAL_CAMERA_POSITION);
     this.scene.add(this.camera);
-    this.camera.add(createStarfield());
+    this.starfield = createStarfield();
+    this.camera.add(this.starfield);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -255,6 +263,9 @@ export class SolarSystemScene {
       } else {
         tilt.rotation.x = -THREE.MathUtils.degToRad(info.axialTiltDeg);
       }
+      // Tilt-frame axes in scene coordinates, used to phase the spin from the primemeridian.
+      const tiltBasisX = new THREE.Vector3(1, 0, 0).applyQuaternion(tilt.quaternion);
+      const tiltBasisZ = new THREE.Vector3(0, 0, 1).applyQuaternion(tilt.quaternion);
       anchor.add(tilt);
 
       const visualRadius = this.scales.visualRadius[info.id] ?? 0.001;
@@ -328,6 +339,9 @@ export class SolarSystemScene {
         trailSpanDays,
         trailSamples,
         spinHours: spinHoursFor(info),
+        tiltX: [tiltBasisX.x, tiltBasisX.y, tiltBasisX.z],
+        tiltZ: [tiltBasisZ.x, tiltBasisZ.y, tiltBasisZ.z],
+        usesMeridian: !!(info.pole && info.w),
       };
       this.nodes.set(info.id, node);
     }
@@ -411,6 +425,9 @@ export class SolarSystemScene {
     this.updateFocus(dtReal);
     this.controls.update();
     this.updateCameraClipping();
+    // Keep the star sphere just inside the far plane: farther than every visible body, and
+    // never clipped, so the depth test lets bodies occlude it.
+    this.starfield.scale.setScalar((this.camera.far * 0.9) / STARFIELD_BASE_RADIUS);
     this.updateUniforms(jd);
     this.renderer.render(this.scene, this.camera);
     this.updateLabels();
@@ -446,9 +463,17 @@ export class SolarSystemScene {
         this.scenePosition(node.anchor.position, state.pos);
       }
 
-      const rotationDays = node.spinHours / 24;
-      const turns = jd / rotationDays;
-      node.mesh.rotation.y = (turns - Math.floor(turns)) * Math.PI * 2;
+      if (node.usesMeridian && info.pole && info.w) {
+        // Phase the spin from the IAU prime meridian: the longitude-0 meridian of the surface
+        // map is placed on its true inertial direction for this instant, so the day/night
+        // terminator lands where it does in reality at this UTC time.
+        const meridian = primeMeridianScene(info.pole, info.w, jd);
+        node.mesh.rotation.y = meridianSpin(meridian, node.tiltX, node.tiltZ);
+      } else {
+        const rotationDays = node.spinHours / 24;
+        const turns = jd / rotationDays;
+        node.mesh.rotation.y = (turns - Math.floor(turns)) * Math.PI * 2;
+      }
     }
   }
 
@@ -657,6 +682,32 @@ export class SolarSystemScene {
     if (!node) return null;
     const axis = new THREE.Vector3(0, 1, 0).transformDirection(node.mesh.matrixWorld);
     return { x: axis.x, y: axis.y, z: axis.z };
+  }
+
+  /** Starfield render state (depth test + current sphere radius vs the far plane). */
+  getStarfieldInfo(): { depthTest: boolean; depthWrite: boolean; radius: number; far: number; transparent: boolean } {
+    const material = this.starfield.material as THREE.PointsMaterial;
+    return {
+      depthTest: material.depthTest,
+      depthWrite: material.depthWrite,
+      radius: this.starfield.scale.x * STARFIELD_BASE_RADIUS,
+      far: this.camera.far,
+      transparent: material.transparent,
+    };
+  }
+
+  /**
+   * Sub-solar longitude (east-positive degrees) of a body, measured from the mesh that is
+   * actually rendered — an end-to-end check of the day/night terminator against UTC.
+   */
+  getSubsolarLongitude(id: string): number | null {
+    const node = this.nodes.get(id);
+    if (!node) return null;
+    const meridian = new THREE.Vector3(1, 0, 0).transformDirection(node.mesh.matrixWorld);
+    const pole = new THREE.Vector3(0, 1, 0).transformDirection(node.mesh.matrixWorld);
+    const toSun = node.anchor.getWorldPosition(new THREE.Vector3()).negate().normalize();
+    const east = new THREE.Vector3().crossVectors(pole, meridian);
+    return THREE.MathUtils.radToDeg(Math.atan2(toSun.dot(east), toSun.dot(meridian)));
   }
 
   getStats(): { fps: number; drawCalls: number; triangles: number; bodies: number } {

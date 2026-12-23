@@ -72,6 +72,15 @@ const report = await page.evaluate(async () => {
     if (!cond) failed.push(name);
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Poll until `predicate()` is true (software WebGL can render at a few fps). */
+  const waitFor = async (predicate, timeoutMs = 8000) => {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
+      if (await predicate()) return true;
+      await sleep(120);
+    }
+    return false;
+  };
   /** UTC milliseconds → Julian Date (TDB), the unit the ephemeris expects. */
   const jdOf = (ms) => (ms + 69184) / 86400000 + 2440587.5;
   const jdNow = jdOf(atlas.clock.current.nowMs);
@@ -175,6 +184,105 @@ const report = await page.evaluate(async () => {
     tiltOf('jupiter') < 4 && Math.abs(tiltOf('saturn') - 28) < 2.5 && Math.abs(tiltOf('uranus') - 82.3) < 3,
     `J=${tiltOf('jupiter').toFixed(1)} S=${tiltOf('saturn').toFixed(1)} U=${tiltOf('uranus').toFixed(1)}`
   );
+
+  // ---------- BUG 1: starfield occlusion ----------
+  const star = scene.getStarfieldInfo();
+  out.info.starfield = { ...star, radius: +star.radius.toFixed(2), far: +star.far.toFixed(2) };
+  check('starfield material is depth-tested', star.depthTest === true && star.depthWrite === false, JSON.stringify(star));
+  check(
+    'star sphere sits just inside the far plane (behind every visible body)',
+    star.radius < star.far && star.radius > star.far * 0.7,
+    `radius=${star.radius.toFixed(2)} far=${star.far.toFixed(2)}`
+  );
+
+  // Pixel test: focus Earth (opaque disc, no additive glow), render with and without the star
+  // layer and compare pixels that fall inside the planet's disc. Any difference there is a star
+  // showing through a body.
+  atlas.select('earth');
+  await waitFor(() => scene.camera.position.distanceTo(scene.controls.target) < 0.12, 12000);
+  await sleep(350);
+  const glc = scene.renderer.getContext();
+  const fw = glc.drawingBufferWidth;
+  const fh = glc.drawingBufferHeight;
+  const grab = () => {
+    scene.renderer.render(scene.scene, scene.camera);
+    const px = new Uint8Array(fw * fh * 4);
+    glc.readPixels(0, 0, fw, fh, glc.RGBA, glc.UNSIGNED_BYTE, px);
+    return px;
+  };
+  let earthRadiusAu = 0;
+  scene.forEachBodyWorld((id, _p, vr) => {
+    if (id === 'earth') earthRadiusAu = vr;
+  });
+  const camDist = scene.camera.position.distanceTo(scene.controls.target);
+  const fovHalf = (scene.camera.fov * Math.PI) / 360;
+  const discRadiusPx = (earthRadiusAu * (fh / 2)) / (camDist * Math.tan(fovHalf));
+  const screen = scene.screenPositionOf('earth');
+  const dpr = fw / scene.renderer.domElement.clientWidth;
+  const discCx = screen.x * dpr;
+  const discCy = fh - screen.y * dpr; // readPixels rows are bottom-up
+
+  const withStars = grab();
+  scene.starfield.visible = false;
+  const withoutStars = grab();
+  scene.starfield.visible = true;
+
+  let starsOnDisc = 0;
+  let starsOnSpace = 0;
+  const maxR2 = (discRadiusPx * 0.55) ** 2;
+  for (let y = 0; y < fh; y++) {
+    for (let x = 0; x < fw; x++) {
+      const i = (y * fw + x) * 4;
+      const d = Math.max(
+        Math.abs(withStars[i] - withoutStars[i]),
+        Math.abs(withStars[i + 1] - withoutStars[i + 1]),
+        Math.abs(withStars[i + 2] - withoutStars[i + 2])
+      );
+      if (d <= 12) continue;
+      const insideDisc = (x - discCx) ** 2 + (y - discCy) ** 2 < maxR2;
+      if (insideDisc) starsOnDisc++;
+      else starsOnSpace++;
+    }
+  }
+  out.info.starPixels = { onEarthDisc: starsOnDisc, elsewhere: starsOnSpace, discRadiusPx: +discRadiusPx.toFixed(1) };
+  check('stars are occluded by Earth (zero star pixels inside its disc)', starsOnDisc === 0, `pixels=${starsOnDisc}`);
+  check('stars still render against empty space', starsOnSpace > 100, `pixels=${starsOnSpace}`);
+
+  // ---------- BUG 2: Earth illumination follows UTC ----------
+  const savedMs = atlas.clock.current.nowMs;
+  const savedPlaying = atlas.clock.current.playing;
+  atlas.clock.current.playing = false; // deterministic checks: no clock drift between frames
+  const wrap = (deg) => ((((deg % 360) + 540) % 360) - 180);
+  const subsolarAt = async (iso) => {
+    const before = scene.getSubsolarLongitude('earth');
+    atlas.setTime(Date.parse(iso));
+    // wait for the render loop to pick up the new instant
+    await waitFor(() => scene.getSubsolarLongitude('earth') !== before, 8000);
+    await sleep(80);
+    return scene.getSubsolarLongitude('earth');
+  };
+  const juneNoon = await subsolarAt('2026-06-21T12:00:00Z');
+  const juneThreeUtc = await subsolarAt('2026-06-21T03:00:00Z');
+  const decMidnight = await subsolarAt('2026-12-22T00:00:00Z');
+  out.info.subsolar = {
+    juneNoonLon: +juneNoon.toFixed(2),
+    juneThreeUtcLon: +juneThreeUtc.toFixed(2),
+    decMidnightLon: +decMidnight.toFixed(2),
+  };
+  check('Sun is over Greenwich (longitude ~0°) at 12:00 UTC', Math.abs(wrap(juneNoon)) < 2.5, `subsolar lon ${juneNoon.toFixed(2)}°`);
+  check(
+    'subsolar longitude tracks UTC by 15°/hour (03:00 → ~135°E)',
+    Math.abs(wrap(juneThreeUtc - juneNoon) - 9 * 15) < 1.5,
+    `03:00 UTC → ${juneThreeUtc.toFixed(2)}°`
+  );
+  check(
+    'local noon is at the antimeridian at 00:00 UTC',
+    Math.abs(wrap(decMidnight - 180)) < 2.5,
+    `subsolar lon ${decMidnight.toFixed(2)}°`
+  );
+  atlas.clock.current.playing = savedPlaying;
+  atlas.setTime(savedMs);
+  atlas.overview();
 
   // ---------- surface maps ----------
   const texInfo = atlas.getTextureInfo();
