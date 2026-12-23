@@ -400,6 +400,42 @@ const report = await page.evaluate(async () => {
   atlas.setTime(savedMs);
   atlas.overview();
 
+  // ---------- frame-rate cap: 30 fps for every simulation speed ----------
+  const speedPresets = [1 / 86400, 1 / 1440, 1 / 24, 1, 7, 30, 365.25];
+  const caps = [];
+  for (const rate of speedPresets) {
+    atlas.clock.current.rateDaysPerSecond = rate;
+    await sleep(120);
+    caps.push(scene.getStats().fpsCap);
+  }
+  out.info.fpsCaps = caps;
+  check('every speed setting reports a 30 fps cap', caps.every((cap) => cap === 30), JSON.stringify(caps));
+
+  const measureFps = async (ms) => {
+    const before = scene.getStats().framesRendered;
+    const started = performance.now();
+    await sleep(ms);
+    const frames = scene.getStats().framesRendered - before;
+    return frames / ((performance.now() - started) / 1000);
+  };
+  // real time
+  atlas.clock.current.rateDaysPerSecond = 1 / 86400;
+  await sleep(250);
+  const realtimeFps = await measureFps(1500);
+  // fastest setting: still capped (no full-refresh mode any more)
+  atlas.clock.current.rateDaysPerSecond = 365.25;
+  await sleep(250);
+  const fastFps = await measureFps(1500);
+  atlas.clock.current.rateDaysPerSecond = 1 / 86400;
+  await sleep(200);
+  out.info.fpsPacing = {
+    realTimeFps: +realtimeFps.toFixed(2),
+    oneYearPerSecondFps: +fastFps.toFixed(2),
+    cap: 30,
+  };
+  check('real-time rendering stays within the 30 fps cap', realtimeFps <= 30.5, `${realtimeFps.toFixed(2)} fps`);
+  check('1 year/s rendering stays within the 30 fps cap', fastFps <= 30.5, `${fastFps.toFixed(2)} fps`);
+
   // ---------- surface maps ----------
   const texInfo = atlas.getTextureInfo();
   out.info.textures = {

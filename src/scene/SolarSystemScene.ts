@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { BODIES, BODY_LIST, type BodyInfo } from '../astro/catalog';
 import type { Ephemeris } from '../astro/ephemeris';
 import { eclipticToScene, meridianSpin, poleDirectionScene, primeMeridianScene } from '../astro/orientation';
+import { MAX_FPS, shouldRenderFrame } from './framePacing';
 import { julianDateTdb } from '../astro/time';
 import {
   createGridMaterial,
@@ -139,8 +140,11 @@ export class SolarSystemScene {
   private focus: { id: string; until: number; desiredDistance: number; desiredDirection: THREE.Vector3 } | null = null;
   private elapsed = 0;
   private lastFrame = performance.now();
+  /** Timestamp of the last rendered frame (frame-rate cap). */
+  private lastRenderAt = Number.NEGATIVE_INFINITY;
   private raf = 0;
   private frameCount = 0;
+  private totalFrames = 0;
   private fps = 0;
   private fpsClock = performance.now();
   private disposed = false;
@@ -413,6 +417,12 @@ export class SolarSystemScene {
     this.raf = requestAnimationFrame(this.loop);
 
     const now = performance.now();
+    // Frame-rate cap: render at most MAX_FPS (30) whatever the simulation speed. Ticks that
+    // arrive early are skipped; `lastFrame`/`elapsed` advance from the last *rendered*
+    // frame so camera easing and animations stay time-based.
+    if (!shouldRenderFrame(now, this.lastRenderAt, MAX_FPS)) return;
+    this.lastRenderAt = now;
+
     const dtReal = Math.min(0.1, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     this.elapsed += dtReal;
@@ -433,6 +443,7 @@ export class SolarSystemScene {
     this.updateLabels();
 
     this.frameCount++;
+    this.totalFrames++;
     if (now - this.fpsClock > 500) {
       this.fps = (this.frameCount * 1000) / (now - this.fpsClock);
       this.frameCount = 0;
@@ -710,12 +721,21 @@ export class SolarSystemScene {
     return THREE.MathUtils.radToDeg(Math.atan2(toSun.dot(east), toSun.dot(meridian)));
   }
 
-  getStats(): { fps: number; drawCalls: number; triangles: number; bodies: number } {
+  getStats(): {
+    fps: number;
+    fpsCap: number;
+    drawCalls: number;
+    triangles: number;
+    bodies: number;
+    framesRendered: number;
+  } {
     return {
       fps: Math.round(this.fps),
+      fpsCap: MAX_FPS,
       drawCalls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
       bodies: this.nodes.size,
+      framesRendered: this.totalFrames,
     };
   }
 

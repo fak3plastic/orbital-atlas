@@ -26,6 +26,7 @@ synced window.
 | **Saturn's rings** | Separate shader: **alpha transparency** driven by the real radial optical-depth strip (C/B/A rings, Cassini + Encke gaps), forward scattering, planet shadow on the ring and ring shadow projected onto the planet |
 | **Scene layers** | Ecliptic grid (AU rings + 30° spokes + ticks), Keplerian orbit paths, fading motion trails sampled from the ephemeris, DOM labels, moon systems — all toggleable |
 | **Time control** | Date/time scrubber (1-minute resolution) with play/pause, speed presets from real time to 1 yr/s, date picker, ±1 day, "Now", and a coverage band showing where Horizons interpolation applies |
+| **Frame pacing** | Renderer capped at **30 fps for every simulation speed** (real time through 1 year/s) |
 | **Telemetry** | Distance from Sun/Earth, light time, orbital speed, ecliptic longitude/latitude, mean elements, rotation, provenance badge, map credit |
 
 ## Quick start
@@ -56,9 +57,9 @@ Other scripts:
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | 54 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest, orientation + UTC illumination, lunar orbit |
+| `npm test` | 59 Vitest unit tests: time, Kepler solver, Hermite interpolation, real bundle, texture manifest, orientation + UTC illumination, lunar orbit, frame pacing |
 | `npm run validate:ephemeris` | Queries Horizons again and reports the interpolation / fallback error in km for every body |
-| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 44 checks + screenshots |
+| `npm run smoke` | Headless (Edge/Chrome) end-to-end test: 47 checks + screenshots |
 | `npm run check:fallbacks` | Browser check of the static-snapshot and Kepler-only fallback paths |
 | `npm run typecheck` | `tsc -b` over app + node configs |
 
@@ -247,6 +248,16 @@ ringlets, a radial optical-depth envelope and four gaps — Maxwell (0.20), inne
 The planet's shadow is a soft ray–sphere test in local space (`tca = −p·L`, penumbra via
 `smoothstep(0.94, 1.04, √d²)`), and the rings get a forward-scattering boost at shallow viewing angles.
 
+### Frame pacing (`scene/framePacing.ts`)
+
+The render loop is capped at **30 fps for every simulation speed** — real time, 1 min/s … 1 year/s all
+draw at most 30 frames per second. `shouldRenderFrame(now, lastRenderAt, MAX_FPS)` skips rAF ticks that
+arrive before `1000 / 30 − 0.5 ms`; `elapsed`, camera easing and animations advance from the last
+*rendered* frame, so motion timing is unchanged. The simulation clock keeps its own animation-frame loop,
+so time advances at the selected rate regardless of the render cadence. `getStats()` reports `fpsCap: 30`
+and `framesRendered`; unit tests simulate 60 Hz and 120 Hz loops (90 renders in 3 s, i.e. every second /
+fourth tick).
+
 ### Scale
 
 Positions are **true to the ephemeris** (1 scene unit = 1 AU). Sizes are exaggerated so bodies are visible:
@@ -261,7 +272,7 @@ axial tilts use real values.
 
 ## Testing
 
-* **Unit tests** (`src/astro/*.test.ts`, 54 tests): JD round-trips to 0.1 ms, Kepler residual < 1e-10 for
+* **Unit tests** (`src/astro/*.test.ts` + `src/data` + `src/scene`, 59 tests): JD round-trips to 0.1 ms, Kepler residual < 1e-10 for
   e ≤ 0.99, vis-viva energy conservation, apsidal-precession tracking, Hermite exactness on cubics and
   tangents at nodes, and ephemeris sanity against the real bundle (Earth 0.98–1.02 AU, Moon 356–407 k km,
   speeds, ordering, smooth Horizons→Kepler hand-over, moon composition, closed orbit ellipses, Kepler-only
@@ -270,7 +281,7 @@ axial tilts use real values.
   planets + Moon have an albedo map, Earth has night + clouds, Saturn has the ring strip, and every entry
   is a real JPEG/PNG file of the expected size in `public/textures/`.
 * **Validator** (`scripts/validate-ephemeris.mjs`): live Horizons ground truth in km (table above).
-* **Smoke test** (`scripts/smoke.mjs`, 44 checks): boots Vite + the API middleware in headless
+* **Smoke test** (`scripts/smoke.mjs`, 47 checks): boots Vite + the API middleware in headless
   Edge/Chrome, reads pixels back from the framebuffer, verifies every manifest texture loaded and that all
   8 planets + Moon have a surface map bound, checks provenance badges, scrubber (slider + buttons), layer
   toggles, planet and moon camera focus, pause behaviour, and writes `scripts/smoke-*.png`.
